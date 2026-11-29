@@ -27,3 +27,23 @@ def test_reject_invalid_global():
         assert False
     except ValueError:
         assert True
+
+def test_open_dialer_action_is_allowed():
+    result = validate_decision({
+        "speech_reply": "Dialer khol raha hoon",
+        "action": "open_dialer",
+        "params": {"phone_number": "1234567890"}
+    })
+    assert result["action"] == "open_dialer"
+
+
+def test_reject_unknown_dialer_parameter_type():
+    try:
+        validate_decision({
+            "speech_reply": "x",
+            "action": "open_dialer",
+            "params": {"phone_number": 12345}
+        })
+        assert False
+    except ValueError:
+        assert True

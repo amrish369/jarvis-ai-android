@@ -9,7 +9,7 @@ data class JarvisAction(
 ) {
     companion object {
         private val allowedActions = setOf(
-            "launch_app", "click_text", "type_text", "tap_xy", "global_action", "none"
+            "launch_app", "open_dialer", "click_text", "type_text", "tap_xy", "global_action", "none"
         )
         fun parse(json: JSONObject): JarvisAction {
             val speech = json.optString("speech_reply").take(500)

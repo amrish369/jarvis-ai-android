@@ -88,3 +88,20 @@ Use HTTPS in production. Configure the Android build with the reachable HTTPS UR
 - `none`: speech-only response.
 
 The app intentionally does not auto-grant permissions, bypass lock screens, or execute arbitrary shell commands.
+
+
+## Upgrade included in this source package
+
+This revision adds runtime app discovery and name-based app launching through Android's launcher activities. The AI may return an installed app's visible name (`app_name`) instead of requiring a hard-coded package alias. It also adds an `open_dialer` action using `Intent.ACTION_DIAL`; this only opens the dialer and does not place a call.
+
+### Financial-app restrictions
+
+The Android app filters a conservative set of financial app labels/package-name patterns and known package IDs before app discovery or launch. This is defense in depth, **not a complete global guarantee**: Android does not provide a universal financial-app classification API, package names vary by region/version, and a user can install an app whose identity is not recognizable. Review and extend `AppCatalog.kt` for the exact apps on the target device. No payment, banking, wallet, or UPI workflow is implemented.
+
+### Current limitations (not yet implemented)
+
+- The `Hey` wake-word engine and always-on microphone foreground service are not included in this revision. The existing app still uses the user-initiated Android `SpeechRecognizer` flow.
+- Autonomous multi-step planning, persistent task state, and end-to-end task verification are not yet implemented; the backend still returns one action per request.
+- Android Accessibility cannot reliably control every screen or app. Secure surfaces, permission prompts, app-specific protections, and OS restrictions may prevent actions.
+
+Do not describe this build as full autonomous phone control until those components are implemented and tested on-device.

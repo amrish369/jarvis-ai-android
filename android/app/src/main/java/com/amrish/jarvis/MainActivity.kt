@@ -184,7 +184,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val service = JarvisAccessibilityService.instance
         val ok = when (decision.action) {
             "none" -> true
-            "launch_app" -> launchByName(params.optString("package"))
+            "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name") })
+            "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
             "click_text" -> service?.clickText(params.optString("target_text")) ?: false
             "type_text" -> service?.typeText(params.optString("input_text")) ?: false
             "tap_xy" -> service?.tap(params.optInt("x", -1), params.optInt("y", -1)) ?: false
@@ -192,38 +193,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             else -> false
         }
         if (!ok && decision.action != "none") {
-            setStatus(if (service == null && decision.action !in setOf("launch_app"))
+            setStatus(if (service == null && decision.action !in setOf("launch_app", "open_dialer"))
                 "Enable Jarvis in Accessibility settings first." else "Action could not be completed.")
         } else setStatus("READY")
     }
 
-    private fun launchByName(name: String): Boolean {
-        val key = name.lowercase(Locale.ROOT).trim()
-        val aliases = mapOf(
-            "youtube" to "com.google.android.youtube",
-            "whatsapp" to "com.whatsapp",
-            "chrome" to "com.android.chrome",
-            "settings" to "com.android.settings",
-            "camera" to "com.sec.android.app.camera",
-            "maps" to "com.google.android.apps.maps",
-            "gmail" to "com.google.android.gm",
-            "play store" to "com.android.vending"
-        )
-        val packageName = aliases[key] ?: name
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        if (launchIntent != null) {
-            return try {
-                startActivity(launchIntent)
-                true
-            } catch (_: Exception) { false }
-        }
-        // Common Samsung camera package fallback.
-        if (key == "camera") {
-            val fallback = Intent("android.media.action.IMAGE_CAPTURE")
-            return try { startActivity(fallback); true } catch (_: Exception) { false }
-        }
-        return false
-    }
 
     private fun setStatus(value: String) {
         status.text = value.uppercase(Locale.ROOT)
