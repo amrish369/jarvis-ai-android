@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Jarvis AI</string>
+    <string name="accessibility_description">Allows Jarvis AI to perform user-requested taps, text entry, navigation and app launching. Enable only if you understand and trust these capabilities.</string>
+</resources>
