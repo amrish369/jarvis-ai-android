@@ -21,21 +21,31 @@ class JarvisApi {
             .toString()
             .toRequestBody("application/json; charset=utf-8".toMediaType())
 
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(BuildConfig.API_BASE_URL.trimEnd('/') + "/v1/command")
             .post(body)
-            .build()
 
-        client.newCall(request).enqueue(object : okhttp3.Callback {
+        if (BuildConfig.API_TOKEN.isNotBlank()) {
+            requestBuilder.header(
+                "Authorization",
+                "Bearer " + BuildConfig.API_TOKEN
+            )
+        }
+
+        client.newCall(requestBuilder.build()).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
                 callback(Result.failure(e))
             }
+
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.use {
                     if (!it.isSuccessful) {
-                        callback(Result.failure(IllegalStateException("AI server error: HTTP ${it.code}")))
+                        callback(Result.failure(
+                            IllegalStateException("AI server error: HTTP ${it.code}")
+                        ))
                         return
                     }
+
                     try {
                         val payload = JSONObject(it.body?.string().orEmpty())
                         callback(Result.success(JarvisAction.parse(payload)))

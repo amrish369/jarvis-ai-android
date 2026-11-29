@@ -35,6 +35,9 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
+        env:
+          API_BASE_URL: https://jarvis-ai-gateway.yadavamarish11.workers.dev/
+          JARVIS_API_TOKEN: ${{ secrets.JARVIS_API_TOKEN }}
         run: gradle --no-daemon :app:assembleDebug
 
       - name: Upload APK
