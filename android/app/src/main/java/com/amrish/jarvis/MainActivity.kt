@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var continuousMode = false
     private var restartPending = false
     private val api = JarvisApi()
+    private lateinit var appUpdater: AppUpdater
 
     private val micPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -72,7 +73,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         window.navigationBarColor = Color.rgb(5, 11, 20)
         tts = TextToSpeech(this, this)
         buildUi()
+        appUpdater = AppUpdater(this)
         refreshAccessibilityStatus()
+        appUpdater.checkForUpdate()
     }
 
     private fun buildUi() {
@@ -129,6 +132,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 text = if (language == "hi-IN") "Language: Hindi" else "Language: English"
             }
         }
+        val updateButton = Button(this).apply {
+            text = "CHECK FOR UPDATES"
+            setOnClickListener { appUpdater.checkForUpdate(force = true) }
+        }
         val accessibility = Button(this).apply {
             text = "Enable Phone Control"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -164,7 +171,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
         listOf(title, subtitle, reactor, status, transcript, languageButton,
-            conversation, listen, wakeStart, wakeStop, permissions, accessibility)
+            conversation, listen, wakeStart, wakeStop, updateButton, permissions, accessibility)
             .forEach { layout.addView(it, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 if (it === reactor) 190 else LinearLayout.LayoutParams.WRAP_CONTENT
@@ -279,6 +286,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) refreshAccessibilityStatus()
+        if (::appUpdater.isInitialized) appUpdater.resumePendingInstall()
     }
 
     private fun startConversation() {
