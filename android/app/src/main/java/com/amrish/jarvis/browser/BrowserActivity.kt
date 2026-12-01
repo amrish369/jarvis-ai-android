@@ -19,7 +19,7 @@ class BrowserActivity : AppCompatActivity() {
         status = TextView(this).apply { text = "Browser ready. HTTPS only; financial destinations blocked." }
         address = EditText(this).apply {
             hint = "https://example.com"
-            singleLine = true
+            setSingleLine(true)
         }
         agent = BrowserAgent(this, { message -> runOnUiThread { status.text = message } },
             { summary -> runOnUiThread { status.text = "Page loaded (${summary.length} characters). Review before any action." } })

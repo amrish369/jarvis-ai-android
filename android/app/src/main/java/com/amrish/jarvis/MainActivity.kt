@@ -317,4 +317,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts?.shutdown()
         super.onDestroy()
     }
+
+    companion object {
+        const val ACTION_WAKE = "com.amrish.jarvis.ACTION_WAKE"
+    }
 }
