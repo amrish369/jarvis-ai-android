@@ -15,7 +15,7 @@ app = FastAPI(title="Jarvis AI Command Gateway", version="1.0.0")
 SYSTEM_PROMPT = """
 You are Jarvis AI, a careful Android voice assistant. Convert the user's explicit
 spoken request into exactly one JSON object with keys speech_reply, action, params.
-Allowed actions: launch_app, open_dialer, click_text, type_text, tap_xy, global_action, none.
+Allowed actions: launch_app, open_dialer, call_contact, click_text, type_text, tap_xy, global_action, none.
 Allowed global_type values: HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG.
 Schema:
 {"speech_reply":"short Hindi or English response","action":"none",
@@ -32,6 +32,7 @@ Rules:
   YouTube=com.google.android.youtube, WhatsApp=com.whatsapp,
   Chrome=com.android.chrome, Settings=com.android.settings,
   Maps=com.google.android.apps.maps, Gmail=com.google.android.gm. Prefer launch_app with app_name for any other installed app; Android resolves it against installed launchable apps.
+- For a request to call a person by contact name, use call_contact with params.contact_name containing the spoken contact name. Android searches contacts and opens the dialer; never place a call automatically.
 - For a request to open the phone dial pad or prepare a number, use open_dialer with phone_number optional. This opens ACTION_DIAL only; never place calls.
 - Keep speech_reply concise and in the user's language.
 """
@@ -41,7 +42,7 @@ class CommandRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1500)
     language: Literal["hi-IN", "en-IN"] = "hi-IN"
 
-ALLOWED_ACTIONS = {"launch_app", "open_dialer", "click_text", "type_text", "tap_xy", "global_action", "none"}
+ALLOWED_ACTIONS = {"launch_app", "open_dialer", "call_contact", "click_text", "type_text", "tap_xy", "global_action", "none"}
 ALLOWED_GLOBAL = {"HOME", "BACK", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "POWER_DIALOG"}
 
 def validate_decision(data: Any) -> dict:
@@ -62,7 +63,7 @@ def validate_decision(data: Any) -> dict:
         x, y = params.get("x"), params.get("y")
         if not isinstance(x, int) or not isinstance(y, int) or not (0 <= x <= 10000 and 0 <= y <= 10000):
             raise ValueError("Invalid coordinates")
-    for key in ("package", "app_name", "phone_number", "target_text", "input_text", "global_type"):
+    for key in ("package", "app_name", "phone_number", "contact_name", "target_text", "input_text", "global_type"):
         if key in params and (not isinstance(params[key], str) or len(params[key]) > 4000):
             raise ValueError("Invalid parameter")
     return {

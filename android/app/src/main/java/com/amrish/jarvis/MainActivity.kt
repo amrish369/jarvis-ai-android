@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
+import android.provider.ContactsContract
+import android.net.Uri
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -38,6 +40,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     ) { granted ->
         if (granted) startListening()
         else setStatus("Microphone permission is required for voice input.")
+    }
+
+    private var pendingContactName = ""
+
+    private val contactsPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) dialContact(pendingContactName)
+        else setStatus("Contacts permission denied.")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -186,6 +197,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "none" -> true
             "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name") })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
+            "call_contact" -> requestContactDial(params.optString("contact_name"))
             "click_text" -> service?.clickText(params.optString("target_text")) ?: false
             "type_text" -> service?.typeText(params.optString("input_text")) ?: false
             "tap_xy" -> service?.tap(params.optInt("x", -1), params.optInt("y", -1)) ?: false
@@ -198,6 +210,87 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } else setStatus("READY")
     }
 
+
+    private fun requestContactDial(name: String): Boolean {
+        val clean = name.trim().take(100)
+        if (clean.isBlank()) {
+            setStatus("Contact name missing.")
+            return false
+        }
+        pendingContactName = clean
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS)
+            == PackageManager.PERMISSION_GRANTED) {
+            return dialContact(clean)
+        }
+        contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+        return true
+    }
+
+    private fun dialContact(query: String): Boolean {
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        val matches = mutableListOf<Pair<String, String>>()
+
+        try {
+            contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE NOCASE ASC"
+            )?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                )
+                val numberIndex = cursor.getColumnIndex(
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                )
+                while (cursor.moveToNext()) {
+                    if (nameIndex < 0 || numberIndex < 0) continue
+                    val contactName = cursor.getString(nameIndex).orEmpty()
+                    val number = cursor.getString(numberIndex).orEmpty()
+                    if (contactName.isNotBlank() && number.isNotBlank()) {
+                        matches.add(contactName to number)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            setStatus("Could not read contacts: ${e.message ?: "unknown error"}")
+            return false
+        }
+
+        val exact = matches.filter { it.first.equals(query, ignoreCase = true) }
+        val candidates = if (exact.isNotEmpty()) exact else
+            matches.filter { it.first.contains(query, ignoreCase = true) }
+
+        if (candidates.isEmpty()) {
+            setStatus("Contact not found: $query")
+            speak("Contact nahi mila.")
+            return false
+        }
+
+        val numbers = candidates.map { it.second }.distinct()
+        if (numbers.size != 1) {
+            setStatus("Multiple matching numbers. Use the full contact name.")
+            speak("Ek se zyada number mile. Kripya poora naam batayein.")
+            return false
+        }
+
+        return try {
+            val intent = Intent(
+                Intent.ACTION_DIAL,
+                Uri.fromParts("tel", numbers.first(), null)
+            )
+            startActivity(intent)
+            setStatus("Dialer opened. Review and confirm the call.")
+            true
+        } catch (e: Exception) {
+            setStatus("Could not open dialer: ${e.message ?: "unknown error"}")
+            false
+        }
+    }
 
     private fun setStatus(value: String) {
         status.text = value.uppercase(Locale.ROOT)
