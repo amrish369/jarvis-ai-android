@@ -36,13 +36,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var language = "hi-IN"
+    private var continuousMode = false
+    private var restartPending = false
     private val api = JarvisApi()
 
     private val micPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) startListening()
-        else setStatus("Microphone permission is required for voice input.")
+        else {
+            continuousMode = false
+            setStatus("Microphone permission is required for voice input.")
+        }
     }
 
     private var pendingContactName = ""
@@ -145,10 +150,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setOnClickListener { showPermissionCenter() }
         }
         val listen = Button(this).apply {
-            text = "TAP TO SPEAK"
-            setOnClickListener { requestMicAndListen() }
+            text = "TAP TO SPEAK ONCE"
+            setOnClickListener {
+                continuousMode = false
+                requestMicAndListen()
+            }
         }
-        listOf(title, subtitle, reactor, status, transcript, languageButton, listen, wakeStart, wakeStop, permissions, accessibility)
+        val conversation = Button(this).apply {
+            text = "START CONTINUOUS CONVERSATION"
+            setOnClickListener {
+                if (continuousMode) stopConversation()
+                else startConversation()
+            }
+        }
+        listOf(title, subtitle, reactor, status, transcript, languageButton,
+            conversation, listen, wakeStart, wakeStop, permissions, accessibility)
             .forEach { layout.addView(it, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 if (it === reactor) 190 else LinearLayout.LayoutParams.WRAP_CONTENT
@@ -200,7 +216,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == ACTION_WAKE) {
-            requestMicAndListen()
+            startConversation()
         }
     }
 
@@ -265,6 +281,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (::status.isInitialized) refreshAccessibilityStatus()
     }
 
+    private fun startConversation() {
+        continuousMode = true
+        setStatus("CONTINUOUS CONVERSATION STARTING")
+        requestMicAndListen()
+    }
+
+    private fun stopConversation() {
+        continuousMode = false
+        restartPending = false
+        speechRecognizer?.cancel()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        tts?.stop()
+        setStatus("CONVERSATION STOPPED")
+    }
+
+    private fun scheduleNextListening(delayMs: Long = 500L) {
+        if (!continuousMode || restartPending) return
+        restartPending = true
+        window.decorView.postDelayed({
+            restartPending = false
+            if (continuousMode && !isFinishing && !isDestroyed) startListening()
+        }, delayMs)
+    }
+
     private fun requestMicAndListen() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED) startListening()
@@ -286,13 +327,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onEndOfSpeech() { reactor.alpha = 1f; setStatus("THINKING…") }
             override fun onError(error: Int) {
                 reactor.alpha = 1f
-                setStatus("Speech error ($error). Tap to try again.")
+                if (continuousMode) {
+                    setStatus("LISTENING RETRY…")
+                    scheduleNextListening(
+                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 700L
+                    )
+                } else {
+                    setStatus("Speech error ($error). Tap to try again.")
+                }
             }
             override fun onResults(results: Bundle?) {
                 reactor.alpha = 1f
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
-                if (spoken.isBlank()) { setStatus("No speech detected."); return }
+                if (spoken.isBlank()) {
+                    setStatus("I DID NOT CATCH THAT. LISTENING AGAIN…")
+                    scheduleNextListening()
+                    return
+                }
                 transcript.text = "You: $spoken"
                 sendCommand(spoken)
             }
@@ -315,8 +367,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             runOnUiThread {
                 result.onSuccess { decision ->
                     transcript.text = "You: $text\n\nJarvis: ${decision.speechReply}"
-                    speak(decision.speechReply)
                     dispatch(decision)
+                    speak(decision.speechReply)
                 }.onFailure {
                     setStatus("AI connection failed: ${it.message ?: "unknown error"}")
                     speak("AI server se connection nahi ho paaya.")
@@ -433,12 +485,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
-        tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+        if (!continuousMode) {
+            tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+            return
+        }
+        val result = tts?.speak(
+            text.take(500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply"
+        )
+        if (result == null || result == TextToSpeech.ERROR) {
+            scheduleNextListening(900L)
+        }
     }
 
     override fun onInit(statusCode: Int) {
         if (statusCode == TextToSpeech.SUCCESS) {
             tts?.language = Locale("hi", "IN")
+            tts?.setOnUtteranceProgressListener(
+                object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId == "jarvis_reply") runOnUiThread {
+                            if (continuousMode) scheduleNextListening(450L)
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId == "jarvis_reply") runOnUiThread {
+                            if (continuousMode) scheduleNextListening(900L)
+                        }
+                    }
+                }
+            )
         }
     }
 
@@ -448,6 +527,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        continuousMode = false
+        restartPending = false
         speechRecognizer?.destroy()
         tts?.stop()
         tts?.shutdown()
