@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import java.util.Locale
+import com.amrish.jarvis.security.ActionPolicy
 
 /** Discovers launchable apps at runtime; no per-app script/package alias is required. */
 object AppCatalog {
@@ -17,12 +18,18 @@ object AppCatalog {
         "com.phonepe.app", "net.one97.paytm", "com.paytmmall", "in.org.npci.upiapp",
         "com.sbi.SBIFreedomPlus", "com.sbi.lotusintouch", "com.icicibank.imobile",
         "com.axis.mobile", "com.csam.icici.bank.imobile", "com.hdfcbank.mobilebanking",
-        "com.dbs.in"
+        "com.dbs.in",
+        "com.cred.club", "com.phonepe.app",
+        "com.upstox.app", "com.zerodha.kite3",
+        "com.angelbroking.android", "com.nextbillion.groww",
+        "in.amazon.mShop.android.shopping"
     )
 
     private val blockedNameHints = listOf(
         "bank", "banking", "wallet", "upi", "paytm", "phonepe", "gpay", "google pay",
-        "credit card", "debit card", "investment", "trading", "broker", "finance"
+        "credit card", "debit card", "investment", "trading", "broker", "finance",
+        "cred", "groww", "zerodha", "upstox", "angel one",
+        "mobikwik", "freecharge", "bhim", "jupiter", "slice"
     )
 
     fun isBlocked(label: String, packageName: String): Boolean {
@@ -31,7 +38,8 @@ object AppCatalog {
         val blockedPackageHints = listOf("bank", "banking", "wallet", "upi", "phonepe", "paytm", "gpay", "paisa", "trading", "broker", "investment")
         return pkg in blockedPackages ||
             blockedNameHints.any { name.contains(it) } ||
-            blockedPackageHints.any { pkg.contains(it) }
+            blockedPackageHints.any { pkg.contains(it) } ||
+            ActionPolicy.isFinancialPackage(pkg)
     }
 
     fun installedLaunchableApps(context: Context): List<AppEntry> {

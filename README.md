@@ -81,6 +81,7 @@ Use HTTPS in production. Configure the Android build with the reachable HTTPS UR
 
 ## Supported actions
 - `launch_app`: launches an installed app using a package name or supported common app alias.
+- `open_url`: opens a validated HTTPS website in the browser.
 - `click_text`: clicks a visible accessibility node by text.
 - `type_text`: enters text into the currently focused editable field.
 - `tap_xy`: dispatches a tap gesture to screen coordinates.

@@ -1,10 +1,12 @@
 package com.amrish.jarvis
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
 import android.provider.Settings
 import android.provider.ContactsContract
 import android.net.Uri
@@ -22,6 +24,7 @@ import android.graphics.Typeface
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.ContextCompat.startForegroundService
 import org.json.JSONObject
 import java.util.Locale
 
@@ -43,6 +46,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private var pendingContactName = ""
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startWakeListening()
+        else setStatus("Notification permission denied. Wake mode not started.")
+    }
 
     private val contactsPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -118,16 +128,141 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             text = "Enable Phone Control"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
+        val wakeStart = Button(this).apply {
+            text = "START WAKE LISTENING"
+            setOnClickListener { requestWakePermissionAndStart() }
+        }
+        val wakeStop = Button(this).apply {
+            text = "STOP WAKE LISTENING"
+            setOnClickListener {
+                stopService(Intent(this@MainActivity,
+                    com.amrish.jarvis.voice.WakeWordService::class.java))
+                setStatus("WAKE LISTENING STOPPED")
+            }
+        }
+        val permissions = Button(this).apply {
+            text = "PERMISSIONS & ACCESS"
+            setOnClickListener { showPermissionCenter() }
+        }
         val listen = Button(this).apply {
             text = "TAP TO SPEAK"
             setOnClickListener { requestMicAndListen() }
         }
-        listOf(title, subtitle, reactor, status, transcript, languageButton, listen, accessibility)
+        listOf(title, subtitle, reactor, status, transcript, languageButton, listen, wakeStart, wakeStop, permissions, accessibility)
             .forEach { layout.addView(it, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 if (it === reactor) 190 else LinearLayout.LayoutParams.WRAP_CONTENT
             )) }
         setContentView(layout)
+    }
+
+
+
+    private fun requestWakePermissionAndStart() {
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED) {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            setStatus("Grant microphone permission, then start wake mode.")
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+
+        startWakeListening()
+    }
+
+    private fun startWakeListening() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            !android.os.PowerManager::class.java.isInstance(
+                getSystemService(android.content.Context.POWER_SERVICE)
+            )) {
+            setStatus("Power service unavailable.")
+            return
+        }
+
+        val intent = Intent(this, com.amrish.jarvis.voice.WakeWordService::class.java)
+        try {
+            startForegroundService(this, intent)
+            setStatus("WAKE LISTENING STARTED")
+        } catch (e: Exception) {
+            setStatus("Could not start wake mode: ${e.message ?: "system restriction"}")
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_WAKE) {
+            requestMicAndListen()
+        }
+    }
+
+    private fun showPermissionCenter() {
+        val mic = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val contacts = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val accessibility = JarvisAccessibilityService.isEnabled()
+
+        val details = """
+            MICROPHONE: ${if (mic) "GRANTED" else "NOT GRANTED"}
+            CONTACTS: ${if (contacts) "GRANTED" else "NOT GRANTED"}
+            ACCESSIBILITY: ${if (accessibility) "ENABLED" else "DISABLED"}
+
+            Microphone and Contacts are requested only when needed.
+            Accessibility must be enabled manually by you.
+        """.trimIndent()
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 20, 40, 10)
+        }
+
+        content.addView(TextView(this).apply {
+            text = details
+            textSize = 15f
+            setTextColor(Color.WHITE)
+        })
+
+        content.addView(Button(this).apply {
+            text = "OPEN APP PERMISSION SETTINGS"
+            setOnClickListener {
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+        })
+
+        content.addView(Button(this).apply {
+            text = "OPEN ACCESSIBILITY SETTINGS"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Jarvis Permission Centre")
+            .setView(content)
+            .setPositiveButton("CLOSE", null)
+            .show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) refreshAccessibilityStatus()
     }
 
     private fun requestMicAndListen() {
@@ -197,6 +332,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "none" -> true
             "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name") })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
+            "open_url" -> BrowserAutomation.openHttps(this, params.optString("url"))
             "call_contact" -> requestContactDial(params.optString("contact_name"))
             "click_text" -> service?.clickText(params.optString("target_text")) ?: false
             "type_text" -> service?.typeText(params.optString("input_text")) ?: false

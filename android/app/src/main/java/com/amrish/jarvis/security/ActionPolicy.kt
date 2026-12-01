@@ -9,11 +9,17 @@ import android.net.Uri
 object ActionPolicy {
     private val blockedPackageFragments = listOf(
         "bank", "banking", "wallet", "upi", "phonepe", "paytm", "gpay",
-        "paisa", "trading", "broker", "investment", "stock"
+        "paisa", "trading", "broker", "investment", "stock",
+        "cred", "slice", "groww", "zerodha", "kite", "angelone",
+        "upstox", "indmoney", "fi.money", "jupiter", "mobikwik",
+        "freecharge", "amazonpay", "airtelpaymentsbank",
+        "payzapp", "bhim", "cred"
     )
     private val blockedHostFragments = listOf(
         "bank", "banking", "upi", "phonepe", "paytm", "gpay", "wallet",
-        "trading", "broker", "investment", "demat", "stock"
+        "trading", "broker", "investment", "demat", "stock",
+        "cred", "groww", "zerodha", "upstox", "angelone",
+        "mobikwik", "freecharge", "bhim"
     )
 
     fun isFinancialPackage(packageName: String): Boolean {
