@@ -2,6 +2,8 @@ package com.amrish.jarvis.browser
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -13,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.amrish.jarvis.memory.MemoryStore
 import java.util.Locale
 
 class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
@@ -23,10 +26,93 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var lastPageText = ""
     private var autoResearchPending = false
+    private lateinit var memory: MemoryStore
+    private val voiceHandler = Handler(Looper.getMainLooper())
+    private var continuousListening = false
+    private var listening = false
+    private var speaking = false
+    private var lastQuestion = ""
+
+    private fun scheduleListening(delay: Long = 800L) {
+        if (!continuousListening || isFinishing || isDestroyed) return
+        voiceHandler.removeCallbacksAndMessages(null)
+        voiceHandler.postDelayed({
+            if (continuousListening && !speaking && !listening) listen()
+        }, delay)
+    }
+
+    private fun stopVoice() {
+        continuousListening = false
+        listening = false
+        voiceHandler.removeCallbacksAndMessages(null)
+        recognizer?.cancel()
+        recognizer?.destroy()
+        recognizer = null
+    }
+
+    private fun saveResearch(category: String, content: String) {
+        if (content.isNotBlank()) memory.remember(category, content.take(1800))
+    }
+
+    private fun answerFromPage(question: String): String? {
+        val ignored = setOf(
+            "what", "when", "where", "which", "who", "how", "does",
+            "the", "and", "for", "are", "was", "is", "this", "that",
+            "kya", "kaise", "kab", "kahan", "hai", "hain", "ka", "ki",
+            "ke", "ko", "mein", "aur", "batao", "mujhe"
+        )
+        val words = Regex("[\\p{L}\\p{N}]{3,}")
+            .findAll(question.lowercase(Locale.ROOT))
+            .map { it.value }.filterNot { it in ignored }.toSet()
+        if (words.isEmpty() || lastPageText.isBlank()) return null
+
+        val ranked = lastPageText.replace(Regex("\\s+"), " ")
+            .split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.length in 25..600 }
+            .map { sentence ->
+                sentence to words.count {
+                    sentence.lowercase(Locale.ROOT).contains(it)
+                }
+            }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .take(4)
+
+        if (ranked.isEmpty()) return null
+        val best = ranked.first().second
+        return ranked.filter { it.second == best }
+            .joinToString(" ") { it.first }.take(1500)
+    }
+
+    private fun searchAndRead(query: String) {
+        lastQuestion = query
+        autoResearchPending = true
+        status.text = "Searching and reading results..."
+        if (!agent.search(query)) {
+            autoResearchPending = false
+            speak("Search could not be started.")
+        }
+    }
+
+    private fun processQuestion(question: String) {
+        lastQuestion = question
+        val answer = answerFromPage(question)
+        if (answer != null) {
+            val reply = "Current page ke mutabik: $answer"
+            saveResearch("browser_qa", "Q: $question\nA: $reply")
+            status.text = reply
+            speak(reply)
+        } else {
+            status.text = "Page par answer nahi mila. Searching web..."
+            searchAndRead(question)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Jarvis Secure Browser"
+        memory = MemoryStore(this)
         tts = TextToSpeech(this, this)
 
         status = TextView(this).apply {
@@ -43,14 +129,16 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             { message -> runOnUiThread { status.text = message } },
             { page ->
                 runOnUiThread {
-                    lastPageText = page
+                    lastPageText = page.take(12000)
+                    saveResearch("browser_page", "URL: ${agent.webView.url.orEmpty()}\n${lastPageText.take(1500)}")
                     if (autoResearchPending) {
                         autoResearchPending = false
-                        val reply = buildExtractiveReply(page)
-                        status.text = "AI-FREE SEARCH COMPLETE\n\n$reply"
+                        val reply = buildExtractiveReply(lastPageText)
+                        status.text = "SEARCH COMPLETE\n\n$reply"
+                        saveResearch("browser_qa", "Q: $lastQuestion\nA: $reply")
                         speak(reply)
                     } else {
-                        status.text = "Page loaded. Say read page, scroll down, or click [text]."
+                        status.text = "Page loaded. Ask a question about this page."
                     }
                 }
             }
@@ -67,8 +155,13 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         val voice = Button(this).apply {
-            text = "TAP TO CONTROL BY VOICE"
-            setOnClickListener { listen() }
+            text = "START CONTINUOUS VOICE"
+            setOnClickListener {
+                continuousListening = !continuousListening
+                text = if (continuousListening) "CONTINUOUS VOICE: ON"
+                       else "CONTINUOUS VOICE: OFF"
+                if (continuousListening) listen() else stopVoice()
+            }
         }
 
         val read = Button(this).apply {
@@ -119,10 +212,38 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onInit(code: Int) {
         if (code == TextToSpeech.SUCCESS) {
             tts?.language = Locale.forLanguageTag("hi-IN")
+            tts?.setOnUtteranceProgressListener(
+                object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(id: String?) {
+                        runOnUiThread { speaking = true }
+                    }
+                    override fun onDone(id: String?) {
+                        runOnUiThread {
+                            speaking = false
+                            scheduleListening()
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        runOnUiThread {
+                            speaking = false
+                            scheduleListening()
+                        }
+                    }
+                }
+            )
         }
     }
 
     private fun listen() {
+        if (!continuousListening || speaking || listening ||
+            isFinishing || isDestroyed) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            status.text = "Microphone permission required."
+            continuousListening = false
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             status.text = "Speech recognition unavailable"
             return
@@ -133,7 +254,8 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         recognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                status.text = "Listening…"
+                listening = true
+                status.text = "LISTENING — Ask your question"
             }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(value: Float) {}
@@ -142,15 +264,19 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 status.text = "Processing…"
             }
             override fun onError(error: Int) {
-                status.text = "Speech error ($error). Tap voice again."
+                listening = false
+                status.text = "Listening retry..."
+                scheduleListening(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1400L else 800L)
             }
             override fun onResults(results: Bundle?) {
                 val spoken = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
 
+                listening = false
                 if (spoken.isNotBlank()) handle(spoken)
                 else status.text = "No speech detected"
+                scheduleListening(1200L)
             }
             override fun onPartialResults(results: Bundle?) {}
             override fun onEvent(type: Int, params: Bundle?) {}
@@ -173,14 +299,24 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val lower = command.lowercase(Locale.ROOT)
 
         when {
+            lower in listOf("stop listening", "stop voice", "सुनना बंद करो") -> {
+                stopVoice()
+                speak("Voice listening stopped.")
+            }
+
+            lower in listOf("resume listening", "start listening", "फिर सुनो") -> {
+                continuousListening = true
+                speak("Listening resumed.")
+            }
+
             lower == "read page" ||
             lower == "read this page" ||
             lower.contains("पेज पढ़ो") -> {
-                agent.readPage()
-                speak(
-                    lastPageText.take(2500)
-                        .ifBlank { "Page text is loading. Try again." }
-                )
+                if (lastPageText.isNotBlank()) speak(lastPageText.take(2500))
+                else {
+                    agent.readPage()
+                    speak("Page is loading. Please ask again.")
+                }
             }
 
             lower.contains("scroll down") ||
@@ -213,7 +349,7 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .removePrefix("खोजो ")
                     .trim()
 
-                if (agent.search(query)) speak("Searching Google for $query")
+                if (query.isNotBlank()) searchAndRead(query)
                 else speak("Say a search query")
             }
 
@@ -250,9 +386,7 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 )
             }
 
-            else -> speak(
-                "Try search for cats, read page, scroll down, click a link, or go back."
-            )
+            else -> processQuestion(command)
         }
     }
 
@@ -283,10 +417,31 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
-        tts?.speak(text.take(2500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_browser")
+        if (text.isBlank()) {
+            scheduleListening()
+            return
+        }
+        speaking = true
+        tts?.speak(
+            text.take(2500),
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "jarvis_browser_${System.currentTimeMillis()}"
+        ) ?: run {
+            speaking = false
+            scheduleListening()
+        }
+    }
+
+    override fun onPause() {
+        listening = false
+        recognizer?.cancel()
+        super.onPause()
     }
 
     override fun onDestroy() {
+        stopVoice()
+        tts?.stop()
         recognizer?.destroy()
         tts?.shutdown()
         agent.destroy()
