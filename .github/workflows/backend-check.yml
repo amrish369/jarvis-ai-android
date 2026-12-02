@@ -1,0 +1,50 @@
+name: Control X Backend Validation
+
+on:
+  push:
+    branches:
+      - upgrade/full-voice-os
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Compile backend
+        run: python -m compileall -q backend
+
+      - name: Import backend and verify research route
+        run: |
+          python - <<'PY'
+          import backend.app as module
+
+          routes = [
+              route.path for route in module.app.routes
+              if getattr(route, "path", None) == "/v1/research"
+          ]
+
+          assert routes, "Research endpoint /v1/research missing"
+          print("Backend import: PASS")
+          print("Research endpoint: PASS")
+          PY
