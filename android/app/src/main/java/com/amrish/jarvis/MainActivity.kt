@@ -286,7 +286,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) refreshAccessibilityStatus()
-        if (::appUpdater.isInitialized) appUpdater.resumePendingInstall()
     }
 
     private fun startConversation() {

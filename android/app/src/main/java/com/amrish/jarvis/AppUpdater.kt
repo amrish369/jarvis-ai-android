@@ -26,12 +26,6 @@ class AppUpdater(private val activity: Activity) {
             try {
                 updateDir.mkdirs()
 
-                // A previously downloaded APK can be installed after permission is granted.
-                if (apkFile.exists() && canInstallPackages()) {
-                    activity.runOnUiThread { installApk() }
-                    return@thread
-                }
-
                 val connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15000
                     readTimeout = 20000
