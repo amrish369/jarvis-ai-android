@@ -392,7 +392,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "none" -> true
             "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name").ifBlank { params.optString("name") } })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
-            "open_url" -> BrowserAutomation.openHttps(this, params.optString("url"))
+            "open_url" -> openSecureBrowser(params.optString("url"))
             "call_contact" -> requestContactDial(params.optString("contact_name"))
             "click_text" -> service?.clickText(params.optString("target_text")) ?: false
             "type_text" -> service?.typeText(params.optString("input_text")) ?: false
@@ -406,6 +406,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } else setStatus("READY")
     }
 
+
+    private fun openSecureBrowser(url: String): Boolean {
+        if (!com.amrish.jarvis.security.ActionPolicy.isSafeHttpsUrl(url)) return false
+        return try {
+            startActivity(
+                Intent(this, com.amrish.jarvis.browser.BrowserActivity::class.java)
+                    .putExtra(
+                        com.amrish.jarvis.browser.BrowserActivity.EXTRA_URL,
+                        url
+                    )
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun requestContactDial(name: String): Boolean {
         val clean = name.trim().take(100)

@@ -33,7 +33,7 @@ Rules:
   Chrome=com.android.chrome, Settings=com.android.settings,
   Maps=com.google.android.apps.maps, Gmail=com.google.android.gm. Prefer launch_app with app_name for any other installed app; Android resolves it against installed launchable apps.
 - For a request to call a person by contact name, use call_contact with params.contact_name containing the spoken contact name. Android searches contacts and opens the dialer; never place a call automatically.
-- For a request to open a website, use open_url with an HTTPS URL in params.url. Never use it for banking, UPI, wallets, trading, or investment destinations.
+- For a request to open a website or search the web, use open_url with an HTTPS URL in params.url. The Android app opens its built-in Jarvis browser. For search requests, construct a Google HTTPS search URL with the query URL-encoded. Inside the browser, voice controls support search, read page, scroll, back, and confirmed visible-text clicks. Never use open_url for banking, UPI, wallets, trading, or investment destinations.
 - For a request to open the phone dial pad or prepare a number, use open_dialer with phone_number optional. This opens ACTION_DIAL only; never place calls.
 - Keep speech_reply concise and in the user's language.
 """
