@@ -542,7 +542,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun sendCommand(text: String) {
-        setStatus("CONNECTING TO JARVIS…")
+        val directQuery = HybridRouter.simpleSearchQuery(text)
+        if (directQuery != null) {
+            openBrowserResearch(directQuery)
+            return
+        }
+
+        setStatus("CONNECTING TO CONTROL X AI…")
         api.decide(text, language) { result ->
             runOnUiThread {
                 result.onSuccess { decision ->
@@ -584,6 +590,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
 
+
+    private fun openBrowserResearch(query: String) {
+        val clean = query.trim().take(300)
+        if (clean.length < 2) {
+            speak("Kis topic par search karna hai?")
+            return
+        }
+
+        setStatus("OPENING BROWSER — AI-FREE SEARCH…")
+        transcript.text = "Searching browser: $clean"
+
+        try {
+            startActivity(
+                Intent(this, com.amrish.jarvis.browser.BrowserActivity::class.java)
+                    .putExtra(
+                        com.amrish.jarvis.browser.BrowserActivity.EXTRA_AUTO_SEARCH_QUERY,
+                        clean
+                    )
+            )
+        } catch (_: Exception) {
+            setStatus("BROWSER SEARCH FAILED")
+            speak("Browser open nahi ho paaya.")
+        }
+    }
 
     private fun runWebResearch(query: String) {
         val clean = query.trim().take(1000)

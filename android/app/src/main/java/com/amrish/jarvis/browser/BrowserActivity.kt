@@ -22,6 +22,7 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var lastPageText = ""
+    private var autoResearchPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,7 +44,14 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             { page ->
                 runOnUiThread {
                     lastPageText = page
-                    status.text = "Page loaded. Say read page, scroll down, or click [text]."
+                    if (autoResearchPending) {
+                        autoResearchPending = false
+                        val reply = buildExtractiveReply(page)
+                        status.text = "AI-FREE SEARCH COMPLETE\n\n$reply"
+                        speak(reply)
+                    } else {
+                        status.text = "Page loaded. Say read page, scroll down, or click [text]."
+                    }
                 }
             }
         )
@@ -91,6 +99,20 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         intent.getStringExtra(EXTRA_URL)?.let {
             address.setText(it)
             agent.navigate(it)
+        }
+
+        intent.getStringExtra(EXTRA_AUTO_SEARCH_QUERY)?.takeIf { it.isNotBlank() }?.let {
+            autoResearchPending = true
+            address.setText(
+                "https://www.google.com/search?q=" +
+                    android.net.Uri.encode(it)
+            )
+            if (!agent.search(it)) {
+                autoResearchPending = false
+                status.text = "Could not start browser search."
+            } else {
+                status.text = "Searching and reading results…"
+            }
         }
     }
 
@@ -234,6 +256,32 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun buildExtractiveReply(page: String): String {
+        val ignored = listOf(
+            "skip to", "accessibility", "sign in", "sign out",
+            "settings", "privacy", "terms", "feedback",
+            "advertising", "images", "videos", "shopping", "maps"
+        )
+
+        val lines = page.lines()
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.length in 35..260 }
+            .filterNot { line ->
+                ignored.any { line.equals(it, ignoreCase = true) }
+            }
+            .distinct()
+            .take(7)
+
+        if (lines.isEmpty()) {
+            return "Search page khul gaya, lekin readable snippets nahi mile."
+        }
+
+        return "Web search results se mili jaankari:\\n" +
+            lines.mapIndexed { index, line ->
+                "${index + 1}. $line"
+            }.joinToString("\\n")
+    }
+
     private fun speak(text: String) {
         tts?.speak(text.take(2500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_browser")
     }
@@ -247,5 +295,6 @@ class BrowserActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     companion object {
         const val EXTRA_URL = "browser_url"
+        const val EXTRA_AUTO_SEARCH_QUERY = "auto_search_query"
     }
 }
