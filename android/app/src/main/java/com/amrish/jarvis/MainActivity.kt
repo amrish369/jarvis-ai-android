@@ -231,7 +231,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setHintTextColor(Color.LTGRAY)
             setTextColor(white)
             textSize = 16f
-            singleLine = true
+            setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(8), dp(8), dp(4), dp(8))
             background = null
