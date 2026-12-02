@@ -15,12 +15,19 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -77,107 +84,273 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         refreshAccessibilityStatus()
     }
 
+
     private fun buildUi() {
-        val bg = Color.rgb(5, 11, 20)
-        val cyan = Color.rgb(66, 199, 255)
-        val layout = LinearLayout(this).apply {
+        val bg = Color.BLACK
+        val white = Color.WHITE
+
+        fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+        fun control(symbol: String, description: String, action: () -> Unit) =
+            TextView(this).apply {
+                text = symbol
+                textSize = 27f
+                gravity = Gravity.CENTER
+                setTextColor(white)
+                contentDescription = description
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.rgb(40, 40, 42))
+                    setStroke(dp(1), Color.rgb(75, 75, 78))
+                }
+                setOnClickListener { action() }
+            }
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(28, 40, 28, 32)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
             setBackgroundColor(bg)
         }
-        val title = TextView(this).apply {
-            text = "CONTROL X"
-            textSize = 28f
-            letterSpacing = 0.22f
-            setTextColor(cyan)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        top.addView(
+            control("☰", "Open menu") { showMainMenu() },
+            LinearLayout.LayoutParams(dp(54), dp(54))
+        )
+        top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        top.addView(
+            control("☷", "Settings") { showSettingsMenu() },
+            LinearLayout.LayoutParams(dp(54), dp(54))
+        )
+        root.addView(top)
+
+        val stage = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        val subtitle = TextView(this).apply {
-            text = "PERSONAL AI CONTROL SYSTEM"
-            textSize = 10f
-            letterSpacing = 0.18f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-        }
+
         reactor = TextView(this).apply {
-            text = "◉"
-            textSize = 112f
-            setTextColor(cyan)
+            text = ""
             gravity = Gravity.CENTER
-            setShadowLayer(28f, 0f, 0f, cyan)
             contentDescription = "Tap to speak to Control X"
-            setOnClickListener { requestMicAndListen() }
-        }
-        status = TextView(this).apply {
-            text = "SYSTEM STANDBY"
-            textSize = 13f
-            letterSpacing = 0.1f
-            setTextColor(cyan)
-            gravity = Gravity.CENTER
-        }
-        transcript = TextView(this).apply {
-            text = "Tap the reactor and speak."
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(8, 22, 8, 22)
-        }
-        languageButton = Button(this).apply {
-            text = "Language: Hindi"
-            setOnClickListener {
-                language = if (language == "hi-IN") "en-IN" else "hi-IN"
-                text = if (language == "hi-IN") "Language: Hindi" else "Language: English"
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    Color.rgb(35, 91, 220),
+                    Color.rgb(103, 157, 255),
+                    Color.rgb(190, 214, 255)
+                )
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(1), Color.rgb(135, 177, 255))
             }
-        }
-        val updateButton = Button(this).apply {
-            text = "CHECK FOR UPDATES"
-            setOnClickListener { appUpdater.checkForUpdate(force = true) }
-        }
-        val accessibility = Button(this).apply {
-            text = "Enable Phone Control"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        }
-        val wakeStart = Button(this).apply {
-            text = "START WAKE LISTENING"
-            setOnClickListener { requestWakePermissionAndStart() }
-        }
-        val wakeStop = Button(this).apply {
-            text = "STOP WAKE LISTENING"
-            setOnClickListener {
-                stopService(Intent(this@MainActivity,
-                    com.amrish.jarvis.voice.WakeWordService::class.java))
-                setStatus("WAKE LISTENING STOPPED")
-            }
-        }
-        val permissions = Button(this).apply {
-            text = "PERMISSIONS & ACCESS"
-            setOnClickListener { showPermissionCenter() }
-        }
-        val listen = Button(this).apply {
-            text = "TAP TO SPEAK ONCE"
+            elevation = dp(18).toFloat()
             setOnClickListener {
                 continuousMode = false
                 requestMicAndListen()
             }
         }
-        val conversation = Button(this).apply {
-            text = "START CONTINUOUS CONVERSATION"
-            setOnClickListener {
-                if (continuousMode) stopConversation()
-                else startConversation()
+
+        status = TextView(this).apply {
+            text = "READY WHEN YOU ARE"
+            textSize = 12f
+            letterSpacing = 0.14f
+            setTextColor(Color.rgb(185, 195, 215))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(34), 0, dp(10))
+        }
+
+        transcript = TextView(this).apply {
+            text = "Tap the orb and speak"
+            textSize = 15f
+            setTextColor(Color.rgb(230, 230, 235))
+            gravity = Gravity.CENTER
+            maxLines = 4
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+
+        center.addView(reactor, LinearLayout.LayoutParams(dp(220), dp(220)))
+        center.addView(status)
+        center.addView(transcript)
+
+        stage.addView(center, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        ))
+        root.addView(stage)
+
+        AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(
+                    reactor, View.SCALE_X, 1f, 1.045f, 1f
+                ).apply {
+                    duration = 2600
+                    repeatCount = android.animation.ValueAnimator.INFINITE
+                },
+                ObjectAnimator.ofFloat(
+                    reactor, View.SCALE_Y, 1f, 1.045f, 1f
+                ).apply {
+                    duration = 2600
+                    repeatCount = android.animation.ValueAnimator.INFINITE
+                },
+                ObjectAnimator.ofFloat(
+                    reactor, View.ALPHA, 0.94f, 1f, 0.94f
+                ).apply {
+                    duration = 2600
+                    repeatCount = android.animation.ValueAnimator.INFINITE
+                }
+            )
+            start()
+        }
+
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(32).toFloat()
+                setColor(Color.rgb(43, 43, 45))
+                setStroke(dp(1), Color.rgb(70, 70, 73))
+            }
+            setPadding(dp(12), dp(7), dp(7), dp(7))
+        }
+
+        val message = EditText(this).apply {
+            hint = "Ask Control X"
+            setHintTextColor(Color.LTGRAY)
+            setTextColor(white)
+            textSize = 16f
+            singleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+            background = null
+
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    val command = text.toString().trim()
+                    if (command.isNotBlank()) {
+                        text.clear()
+                        continuousMode = false
+                        transcript.text = "You: $command"
+                        sendCommand(command)
+                    }
+                    true
+                } else false
             }
         }
-        listOf(title, subtitle, reactor, status, transcript, languageButton,
-            conversation, listen, wakeStart, wakeStop, updateButton, permissions, accessibility)
-            .forEach { layout.addView(it, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                if (it === reactor) 190 else LinearLayout.LayoutParams.WRAP_CONTENT
-            )) }
-        setContentView(layout)
+
+        val mic = control("🎙", "Start voice input") {
+            continuousMode = false
+            requestMicAndListen()
+        }.apply {
+            textSize = 23f
+        }
+
+        val stop = control("×", "Stop voice session") {
+            stopConversation()
+            setStatus("VOICE SESSION STOPPED")
+        }.apply {
+            textSize = 30f
+            setTextColor(Color.BLACK)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+        }
+
+        composer.addView(message, LinearLayout.LayoutParams(0, dp(48), 1f))
+        composer.addView(mic, LinearLayout.LayoutParams(dp(48), dp(48)))
+
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        bottom.addView(
+            composer,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        bottom.addView(stop, LinearLayout.LayoutParams(dp(54), dp(54)).apply {
+            marginStart = dp(10)
+        })
+
+        root.addView(bottom)
+        setContentView(root)
     }
 
+    private fun showMainMenu() {
+        val items = arrayOf(
+            "New voice conversation",
+            "Open secure browser",
+            "Start wake listening",
+            "Stop wake listening",
+            "Phone control & permissions",
+            "Enable accessibility control"
+        )
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Control X")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> startConversation()
+                    1 -> startActivity(Intent(
+                        this,
+                        com.amrish.jarvis.browser.BrowserActivity::class.java
+                    ))
+                    2 -> requestWakePermissionAndStart()
+                    3 -> {
+                        stopService(Intent(
+                            this,
+                            com.amrish.jarvis.voice.WakeWordService::class.java
+                        ))
+                        setStatus("WAKE LISTENING STOPPED")
+                    }
+                    4 -> showPermissionCenter()
+                    5 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+            .show()
+    }
+
+    private fun showSettingsMenu() {
+        val languageLabel =
+            if (language == "hi-IN") "Switch to English" else "Switch to Hindi"
+
+        val items = arrayOf(
+            languageLabel,
+            "Permissions & access",
+            "Check for updates",
+            "Accessibility settings"
+        )
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        language = if (language == "hi-IN") "en-IN" else "hi-IN"
+                        setStatus(
+                            if (language == "hi-IN") "LANGUAGE: HINDI"
+                            else "LANGUAGE: ENGLISH"
+                        )
+                    }
+                    1 -> showPermissionCenter()
+                    2 -> appUpdater.checkForUpdate(force = true)
+                    3 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+            .show()
+    }
 
 
     private fun requestWakePermissionAndStart() {
