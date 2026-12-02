@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var continuousMode = false
     private var restartPending = false
     private val api = JarvisApi()
+    private val researchHistory = mutableListOf<Pair<String, String>>()
     private lateinit var appUpdater: AppUpdater
 
     private val micPermission = registerForActivityResult(
@@ -546,8 +547,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             runOnUiThread {
                 result.onSuccess { decision ->
                     transcript.text = "You: $text\n\nJarvis: ${decision.speechReply}"
-                    dispatch(decision)
-                    speak(decision.speechReply)
+                    if (decision.action == "research_web") {
+                        runWebResearch(decision.params.optString("query", text))
+                    } else {
+                        dispatch(decision)
+                        speak(decision.speechReply)
+                    }
                 }.onFailure {
                     setStatus("AI connection failed: ${it.message ?: "unknown error"}")
                     speak("AI server se connection nahi ho paaya.")
@@ -563,6 +568,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "none" -> true
             "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name").ifBlank { params.optString("name") } })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
+            "research_web" -> { runWebResearch(params.optString("query")); true }
             "open_url" -> openSecureBrowser(params.optString("url"))
             "call_contact" -> requestContactDial(params.optString("contact_name"))
             "click_text" -> service?.clickText(params.optString("target_text")) ?: false
@@ -577,6 +583,38 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } else setStatus("READY")
     }
 
+
+
+    private fun runWebResearch(query: String) {
+        val clean = query.trim().take(1000)
+        if (clean.length < 2) {
+            speak("Kis topic par research karni hai?")
+            return
+        }
+
+        setStatus("SEARCHING AND READING WEBSITES…")
+        transcript.text = "Researching: $clean"
+
+        val historySnapshot = researchHistory.toList()
+        api.research(clean, language, historySnapshot) { result ->
+            runOnUiThread {
+                result.onSuccess { answer ->
+                    researchHistory.add("user" to clean)
+                    researchHistory.add("assistant" to answer.take(1200))
+                    while (researchHistory.size > 8) researchHistory.removeAt(0)
+
+                    transcript.text = answer.take(3500)
+                    setStatus("RESEARCH COMPLETE")
+                    speak(answer.take(1200))
+                }.onFailure { error ->
+                    setStatus("RESEARCH FAILED")
+                    val message = error.message ?: "Unknown error"
+                    transcript.text = "Research failed: $message"
+                    speak("Research abhi complete nahi ho paayi. $message")
+                }
+            }
+        }
+    }
 
     private fun openSecureBrowser(url: String): Boolean {
         if (!com.amrish.jarvis.security.ActionPolicy.isSafeHttpsUrl(url)) return false
