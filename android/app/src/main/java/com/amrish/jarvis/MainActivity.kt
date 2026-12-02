@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setBackgroundColor(bg)
         }
         val title = TextView(this).apply {
-            text = "J.A.R.V.I.S"
+            text = "CONTROL X"
             textSize = 28f
             letterSpacing = 0.22f
             setTextColor(cyan)
@@ -107,7 +107,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setTextColor(cyan)
             gravity = Gravity.CENTER
             setShadowLayer(28f, 0f, 0f, cyan)
-            contentDescription = "Tap to speak to Jarvis"
+            contentDescription = "Tap to speak to Control X"
             setOnClickListener { requestMicAndListen() }
         }
         status = TextView(this).apply {
@@ -276,7 +276,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         })
 
         AlertDialog.Builder(this)
-            .setTitle("Jarvis Permission Centre")
+            .setTitle("Control X Permission Centre")
             .setView(content)
             .setPositiveButton("CLOSE", null)
             .show()
