@@ -640,6 +640,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
+
+        // Media search commands: open the requested app and search its content.
+        val mediaMatch = Regex(
+            """^(?:open|launch|play|search)\s+(?:youtube|you\s*tube|yt)\s+(?:(?:play|search|for)\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(command)
+
+        if (mediaMatch != null) {
+            val query = mediaMatch.groupValues[1].trim()
+            if (query.isBlank()) {
+                val opened = AppCatalog.launchByName(this, "youtube")
+                reply(if (opened) "Opening YouTube." else "YouTube app is not installed.")
+                return true
+            }
+
+            try {
+                val searchUri = Uri.parse(
+                    "https://www.youtube.com/results?search_query=" +
+                        Uri.encode(query)
+                )
+                val youtubeIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
+                    setPackage("com.google.android.youtube")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+
+                if (youtubeIntent.resolveActivity(packageManager) != null) {
+                    startActivity(youtubeIntent)
+                    reply("YouTube par $query search kar raha hoon.")
+                } else {
+                    val opened = AppCatalog.launchByName(this, "youtube")
+                    if (opened) {
+                        reply("YouTube khol diya. Search manually: $query")
+                    } else {
+                        reply("YouTube app installed nahi hai. Search browser mein khol raha hoon.")
+                        openBrowserResearch("YouTube $query")
+                    }
+                }
+            } catch (_: Exception) {
+                reply("YouTube search open nahi ho paayi.")
+            }
+            return true
+        }
+
         val appName = when {
             lower.startsWith("open app ") ->
                 command.substring(9).trim()
