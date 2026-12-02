@@ -541,7 +541,139 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.startListening(intent)
     }
 
+
+    private fun handleLocalAutomation(raw: String): Boolean {
+        val command = raw.trim().replace(Regex("\\s+"), " ")
+        if (command.isBlank()) return false
+
+        val lower = command.lowercase(Locale.ROOT)
+
+        fun reply(message: String) {
+            transcript.text = "You: $command\n\nControl X: $message"
+            setStatus(message)
+            speak(message)
+        }
+
+        val settingsAction = when (lower) {
+            "settings", "open settings", "सेटिंग्स खोलो" ->
+                Settings.ACTION_SETTINGS
+            "wifi settings", "open wifi settings", "वाईफाई सेटिंग्स" ->
+                Settings.ACTION_WIFI_SETTINGS
+            "bluetooth settings", "open bluetooth settings", "ब्लूटूथ सेटिंग्स" ->
+                Settings.ACTION_BLUETOOTH_SETTINGS
+            "display settings", "open display settings", "डिस्प्ले सेटिंग्स" ->
+                Settings.ACTION_DISPLAY_SETTINGS
+            "sound settings", "open sound settings", "आवाज सेटिंग्स" ->
+                Settings.ACTION_SOUND_SETTINGS
+            "battery settings", "open battery settings", "बैटरी सेटिंग्स" ->
+                Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "accessibility settings", "open accessibility settings",
+            "एक्सेसिबिलिटी सेटिंग्स" ->
+                Settings.ACTION_ACCESSIBILITY_SETTINGS
+            else -> null
+        }
+
+        if (settingsAction != null) {
+            return try {
+                startActivity(Intent(settingsAction))
+                reply("Opening Android settings.")
+                true
+            } catch (_: Exception) {
+                reply("Settings screen unavailable.")
+                true
+            }
+        }
+
+        val globalAction = when (lower) {
+            "back", "go back", "पीछे जाओ", "वापस जाओ" -> "BACK"
+            "home", "go home", "home screen", "होम जाओ" -> "HOME"
+            "recent apps", "recents", "हाल के ऐप" -> "RECENTS"
+            "show notifications", "open notifications",
+            "notifications", "नोटिफिकेशन दिखाओ" -> "NOTIFICATIONS"
+            "quick settings", "open quick settings", "क्विक सेटिंग्स" ->
+                "QUICK_SETTINGS"
+            else -> null
+        }
+
+        if (globalAction != null) {
+            val service = JarvisAccessibilityService.instance
+            if (service == null) {
+                reply("Enable Control X Accessibility permission first.")
+                return true
+            }
+            val ok = service.global(globalAction)
+            reply(if (ok) "Done." else "Action unavailable.")
+            return true
+        }
+
+        val downCommands = listOf(
+            "scroll down", "page down", "नीचे स्क्रॉल", "नीचे स्क्रॉल करो"
+        )
+        val upCommands = listOf(
+            "scroll up", "page up", "ऊपर स्क्रॉल", "ऊपर स्क्रॉल करो"
+        )
+
+        if (lower in downCommands || lower in upCommands) {
+            val service = JarvisAccessibilityService.instance
+            if (service == null) {
+                reply("Enable Control X Accessibility permission first.")
+                return true
+            }
+
+            val metrics = resources.displayMetrics
+            val x = metrics.widthPixels / 2
+            val down = lower in downCommands
+
+            val ok = if (down) {
+                service.swipe(
+                    x, (metrics.heightPixels * 0.78f).toInt(),
+                    x, (metrics.heightPixels * 0.28f).toInt()
+                )
+            } else {
+                service.swipe(
+                    x, (metrics.heightPixels * 0.28f).toInt(),
+                    x, (metrics.heightPixels * 0.78f).toInt()
+                )
+            }
+
+            reply(if (ok) "Scrolling." else "Scroll unavailable or blocked.")
+            return true
+        }
+
+        val appName = when {
+            lower.startsWith("open app ") ->
+                command.substring(9).trim()
+            lower.startsWith("open ") ->
+                command.substring(5).trim()
+            lower.startsWith("launch ") ->
+                command.substring(7).trim()
+            lower.startsWith("खोलो ") ->
+                command.removePrefix("खोलो ").trim()
+            lower.startsWith("ऐप खोलो ") ->
+                command.removePrefix("ऐप खोलो ").trim()
+            else -> ""
+        }
+
+        if (appName.isNotBlank()) {
+            if (appName.length > 80) {
+                reply("App name is too long.")
+                return true
+            }
+
+            val opened = AppCatalog.launchByName(this, appName)
+            reply(
+                if (opened) "Opening $appName."
+                else "$appName unavailable or blocked by security policy."
+            )
+            return true
+        }
+
+        return false
+    }
+
     private fun sendCommand(text: String) {
+        if (handleLocalAutomation(text)) return
+
         val directQuery = HybridRouter.simpleSearchQuery(text)
         if (directQuery != null) {
             openBrowserResearch(directQuery)
