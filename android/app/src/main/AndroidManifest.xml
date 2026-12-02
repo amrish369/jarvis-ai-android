@@ -19,6 +19,7 @@
     </queries>
 
     <application
+        android:name=".JarvisApplicationContext"
         android:allowBackup="false"
         android:label="Jarvis AI"
         android:theme="@style/AppTheme"

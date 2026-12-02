@@ -1,43 +1,39 @@
 package com.amrish.jarvis
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.graphics.Color
+import android.graphics.Typeface
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.view.Gravity
-import android.view.View
-import android.graphics.Color
-import android.graphics.Typeface
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var status: TextView
     private lateinit var transcript: TextView
     private lateinit var reactor: TextView
-    private lateinit var languageButton: Button
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var language = "hi-IN"
     private val api = JarvisApi()
+    private val updateChecker = ReleaseUpdateChecker()
 
-    private val micPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) startListening()
-        else setStatus("Microphone permission is required for voice input.")
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startListening() else setStatus("Microphone permission is required for voice input.")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,16 +43,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         buildUi()
         refreshAccessibilityStatus()
+        checkForUpdate(showUpToDate = false)
     }
 
     private fun buildUi() {
-        val bg = Color.rgb(5, 11, 20)
         val cyan = Color.rgb(66, 199, 255)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(28, 40, 28, 32)
-            setBackgroundColor(bg)
+            setBackgroundColor(Color.rgb(5, 11, 20))
         }
         val title = TextView(this).apply {
             text = "J.A.R.V.I.S"
@@ -90,13 +86,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             gravity = Gravity.CENTER
         }
         transcript = TextView(this).apply {
-            text = "Tap the reactor and speak."
+            text = "Tap the reactor and speak. Browser actions are user-initiated and may not work on every page."
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setPadding(8, 22, 8, 22)
         }
-        languageButton = Button(this).apply {
+        val languageButton = Button(this).apply {
             text = "Language: Hindi"
             setOnClickListener {
                 language = if (language == "hi-IN") "en-IN" else "hi-IN"
@@ -111,7 +107,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             text = "TAP TO SPEAK"
             setOnClickListener { requestMicAndListen() }
         }
-        listOf(title, subtitle, reactor, status, transcript, languageButton, listen, accessibility)
+        val updates = Button(this).apply {
+            text = "Check for updates"
+            setOnClickListener { checkForUpdate(showUpToDate = true) }
+        }
+        listOf(title, subtitle, reactor, status, transcript, languageButton, listen, accessibility, updates)
             .forEach { layout.addView(it, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 if (it === reactor) 190 else LinearLayout.LayoutParams.WRAP_CONTENT
@@ -119,10 +119,43 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(layout)
     }
 
+    private fun checkForUpdate(showUpToDate: Boolean) {
+        setStatus("Checking for updates…")
+        updateChecker.check { result ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { release ->
+                    if (release == null) {
+                        setStatus("READY • ${BuildConfig.VERSION_NAME}")
+                        if (showUpToDate) AlertDialog.Builder(this)
+                            .setTitle("Jarvis is up to date")
+                            .setMessage("Installed version: ${BuildConfig.VERSION_NAME}")
+                            .setPositiveButton("OK", null).show()
+                    } else {
+                        setStatus("UPDATE AVAILABLE: ${release.version}")
+                        AlertDialog.Builder(this)
+                            .setTitle("Jarvis update available")
+                            .setMessage("Version ${release.version} is available. Open the GitHub release page to review and install it. Android will ask you to confirm installation.")
+                            .setNegativeButton("Later", null)
+                            .setPositiveButton("Open release") { _, _ ->
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl)))
+                            }.show()
+                    }
+                }.onFailure {
+                    setStatus("Update check failed. Check your internet connection.")
+                    if (showUpToDate) AlertDialog.Builder(this)
+                        .setTitle("Couldn't check for updates")
+                        .setMessage("Check your connection and try again. ${it.message.orEmpty()}")
+                        .setPositiveButton("OK", null).show()
+                }
+            }
+        }
+    }
+
     private fun requestMicAndListen() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED) startListening()
-        else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startListening()
+        } else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     private fun startListening() {
@@ -135,23 +168,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = setStatus("LISTENING…")
             override fun onBeginningOfSpeech() { reactor.alpha = 0.65f }
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() { reactor.alpha = 1f; setStatus("THINKING…") }
-            override fun onError(error: Int) {
-                reactor.alpha = 1f
-                setStatus("Speech error ($error). Tap to try again.")
-            }
+            override fun onError(error: Int) { reactor.alpha = 1f; setStatus("Speech error ($error). Tap to try again.") }
             override fun onResults(results: Bundle?) {
                 reactor.alpha = 1f
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull().orEmpty()
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 if (spoken.isBlank()) { setStatus("No speech detected."); return }
                 transcript.text = "You: $spoken"
                 sendCommand(spoken)
             }
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -160,13 +189,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
-        speechRecognizer?.startListening(intent)
+        runCatching { speechRecognizer?.startListening(intent) }
+            .onFailure { setStatus("Couldn't start speech recognition. Try again.") }
     }
 
     private fun sendCommand(text: String) {
         setStatus("CONNECTING TO JARVIS…")
         api.decide(text, language) { result ->
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { decision ->
                     transcript.text = "You: $text\n\nJarvis: ${decision.speechReply}"
                     speak(decision.speechReply)
@@ -186,6 +217,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "none" -> true
             "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name") })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
+            "open_url" -> BrowserActions.openUrl(params.optString("url"))
+            "web_search" -> BrowserActions.searchWeb(params.optString("query"))
+            "browser_back" -> service?.global("BACK") ?: false
+            "browser_forward" -> service?.clickAnyLabel("Forward", "Go forward") ?: false
+            "browser_refresh" -> service?.clickAnyLabel("Refresh", "Reload", "Reload page") ?: false
             "click_text" -> service?.clickText(params.optString("target_text")) ?: false
             "type_text" -> service?.typeText(params.optString("input_text")) ?: false
             "tap_xy" -> service?.tap(params.optInt("x", -1), params.optInt("y", -1)) ?: false
@@ -193,29 +229,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             else -> false
         }
         if (!ok && decision.action != "none") {
-            setStatus(if (service == null && decision.action !in setOf("launch_app", "open_dialer"))
-                "Enable Jarvis in Accessibility settings first." else "Action could not be completed.")
+            setStatus(if (service == null && decision.action in setOf("click_text", "type_text", "tap_xy", "browser_back", "browser_forward", "browser_refresh", "global_action"))
+                "Enable Jarvis in Accessibility settings first." else "Action could not be completed on this screen.")
         } else setStatus("READY")
     }
 
+    private fun setStatus(value: String) { status.text = value.uppercase(Locale.ROOT) }
 
-    private fun setStatus(value: String) {
-        status.text = value.uppercase(Locale.ROOT)
-    }
-
-    private fun speak(text: String) {
-        tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
-    }
+    private fun speak(text: String) { tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply") }
 
     override fun onInit(statusCode: Int) {
-        if (statusCode == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("hi", "IN")
-        }
+        if (statusCode == TextToSpeech.SUCCESS) tts?.language = Locale("hi", "IN")
     }
 
     private fun refreshAccessibilityStatus() {
-        setStatus(if (JarvisAccessibilityService.isEnabled()) "CONTROL ENGINE ONLINE"
-            else "ENABLE ACCESSIBILITY CONTROL")
+        setStatus(if (JarvisAccessibilityService.isEnabled()) "CONTROL ENGINE ONLINE" else "ENABLE ACCESSIBILITY CONTROL")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) refreshAccessibilityStatus()
     }
 
     override fun onDestroy() {

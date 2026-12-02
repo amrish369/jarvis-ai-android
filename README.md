@@ -1,107 +1,52 @@
 # Jarvis AI — Native Android Control Companion
 
-This repository is a Kotlin Android companion for the AMRISH VOICE OS architecture.
+Jarvis is a user-initiated Android voice companion. It is not a background agent and cannot silently install updates or reliably control every app/page.
 
-## What is included
-- Native Android app (Kotlin, Android SDK 34, min SDK 26)
-- Material 3 dark UI with an Arc Reactor-inspired animated voice indicator
-- Hindi (`hi-IN`) and English (`en-IN`) SpeechRecognizer modes
-- Android TextToSpeech feedback
-- Accessibility service for user-authorized UI interaction, gestures and global actions
-- Groq JSON action planner behind a small FastAPI gateway (API key stays on the server)
-- GitHub Actions workflow to compile a debug APK
+## Features
+- Hindi (`hi-IN`) and English (`en-IN`) push-to-talk voice commands and speech feedback.
+- User-enabled Android Accessibility actions for visible UI text, focused text fields, taps, and system navigation.
+- Basic browser intents: open an explicitly requested HTTP(S) URL, search the web, go back, and attempt visible Forward/Refresh controls.
+- Startup/manual check for a newer published GitHub Release. The app opens the release page; Android/user confirmation is required to install an APK.
+- AI command gateway keeps the Groq API key on the server and validates a restricted action allowlist.
 
-## Security and platform boundaries
-- Android does **not** permit silent installation, arbitrary privileged control, or guaranteed control of every app.
-- The user must explicitly enable Jarvis AI in Android Settings → Accessibility.
-- Microphone permission is requested at runtime. Overlay permission is declared but no overlay is drawn by this version.
-- Accessibility actions can fail when an app blocks accessibility, uses custom surfaces, is locked, or changes its UI.
-- The AI output is schema-validated and actions are restricted to an allowlist. Do not expose the backend publicly without HTTPS, authentication, rate limits and abuse monitoring.
-- Do not put `GROQ_API_KEY` in the APK, source control, or `local.properties`.
+## Limitations and safety
+- This is not full browser automation: browser UI accessibility varies by device, browser, page and locale. Some controls are inaccessible and actions may fail.
+- Jarvis does not run JavaScript, automate hidden content, bypass logins, enter passwords/payment details, submit forms, or silently install APKs. Review pages and confirm sensitive actions yourself.
+- Accessibility must be manually enabled by the user in Android Settings. Android/secure pages may block interaction.
+- Microphone listening starts only after the user taps the app; no always-on wake word is included.
+- Release updates require a published GitHub Release and a compatible APK signature. If the signing key changes, Android will refuse an in-place update. The app does not download/install an APK in the background.
+- Never put `GROQ_API_KEY` in the APK or source control. Use HTTPS for the backend.
 
-## Project structure
-```text
-AMRISH_VOICE_OS/
-├── android/
-│   ├── settings.gradle
-│   ├── build.gradle
-│   └── app/
-│       ├── build.gradle
-│       └── src/main/
-│           ├── AndroidManifest.xml
-│           ├── java/com/amrish/jarvis/
-│           │   ├── MainActivity.kt
-│           │   ├── JarvisAccessibilityService.kt
-│           │   ├── JarvisApi.kt
-│           │   └── JarvisAction.kt
-│           └── res/xml/accessibility_service_config.xml
-├── backend/
-│   ├── app.py
-│   └── requirements.txt
-├── .github/workflows/build.yml
-├── config/.env.example
-└── tests/test_action_validation.py
-```
-
-## Build Android app
-Requires JDK 17 and Android SDK platform 34.
+## Build
+Requires JDK 17, Android SDK platform 35, and Gradle 8.9:
 
 ```bash
 cd android
 gradle :app:assembleDebug
 ```
 
-APK output:
-`android/app/build/outputs/apk/debug/app-debug.apk`
+APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-For a physical phone, configure the backend URL in `android/gradle.properties` or pass:
+For a physical phone, configure the reachable HTTPS backend:
+
 ```bash
 gradle :app:assembleDebug -PAPI_BASE_URL=https://YOUR_HTTPS_BACKEND/
 ```
-The URL must end with `/`. For emulator-only local testing, the default is `http://10.0.2.2:8000/`.
 
-## Run the backend
+## Backend
+
 ```bash
 cd backend
 python -m venv .venv
-# Windows: .venv\Scripts\activate
-source .venv/bin/activate
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 export GROQ_API_KEY="your-secret-key"
 uvicorn app:app --host 0.0.0.0 --port 8000
 ```
-Use HTTPS in production. Configure the Android build with the reachable HTTPS URL. Never commit `.env`.
 
-## First launch
-1. Install the APK.
-2. Grant microphone permission.
-3. Open Android Settings → Accessibility → Downloaded apps/Installed apps → Jarvis AI → enable.
-4. Configure and run the backend.
-5. Select Hindi or English and tap the reactor to speak.
-
-## Supported actions
-- `launch_app`: launches an installed app using a package name or supported common app alias.
-- `click_text`: clicks a visible accessibility node by text.
-- `type_text`: enters text into the currently focused editable field.
-- `tap_xy`: dispatches a tap gesture to screen coordinates.
-- `global_action`: HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG.
-- `none`: speech-only response.
-
-The app intentionally does not auto-grant permissions, bypass lock screens, or execute arbitrary shell commands.
-
-
-## Upgrade included in this source package
-
-This revision adds runtime app discovery and name-based app launching through Android's launcher activities. The AI may return an installed app's visible name (`app_name`) instead of requiring a hard-coded package alias. It also adds an `open_dialer` action using `Intent.ACTION_DIAL`; this only opens the dialer and does not place a call.
-
-### Financial-app restrictions
-
-The Android app filters a conservative set of financial app labels/package-name patterns and known package IDs before app discovery or launch. This is defense in depth, **not a complete global guarantee**: Android does not provide a universal financial-app classification API, package names vary by region/version, and a user can install an app whose identity is not recognizable. Review and extend `AppCatalog.kt` for the exact apps on the target device. No payment, banking, wallet, or UPI workflow is implemented.
-
-### Current limitations (not yet implemented)
-
-- The `Hey` wake-word engine and always-on microphone foreground service are not included in this revision. The existing app still uses the user-initiated Android `SpeechRecognizer` flow.
-- Autonomous multi-step planning, persistent task state, and end-to-end task verification are not yet implemented; the backend still returns one action per request.
-- Android Accessibility cannot reliably control every screen or app. Secure surfaces, permission prompts, app-specific protections, and OS restrictions may prevent actions.
-
-Do not describe this build as full autonomous phone control until those components are implemented and tested on-device.
+## Install and use
+1. Install the APK and grant microphone access.
+2. Enable Jarvis AI under Android Settings → Accessibility.
+3. Configure/run the HTTPS backend.
+4. Tap the reactor, speak, and review the action before any sensitive webpage operation.
+5. Publish a GitHub Release with a version tag (for example `v1.2.0`) for the update checker to detect.
