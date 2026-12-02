@@ -75,7 +75,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         buildUi()
         appUpdater = AppUpdater(this)
         refreshAccessibilityStatus()
-        appUpdater.checkForUpdate()
     }
 
     private fun buildUi() {
