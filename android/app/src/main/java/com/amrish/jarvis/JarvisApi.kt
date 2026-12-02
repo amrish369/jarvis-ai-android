@@ -9,9 +9,9 @@ import java.util.concurrent.TimeUnit
 
 class JarvisApi {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(35, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .callTimeout(85, TimeUnit.SECONDS)
         .build()
 
 
@@ -50,7 +50,9 @@ class JarvisApi {
                 response.use {
                     if (!it.isSuccessful) {
                         callback(Result.failure(
-                            IllegalStateException("Research server error: HTTP ${it.code}")
+                            IllegalStateException(
+                                researchErrorMessage(it.code, it.body?.string())
+                            )
                         ))
                         return
                     }
@@ -63,6 +65,24 @@ class JarvisApi {
                 }
             }
         })
+    }
+
+
+    private fun researchErrorMessage(code: Int, raw: String?): String {
+        val detail = try {
+            JSONObject(raw.orEmpty()).optString("detail")
+        } catch (_: Exception) {
+            ""
+        }
+
+        return when (code) {
+            401 -> "Authentication failed. Check app configuration."
+            429 -> "Research service is busy. Please try again shortly."
+            502, 503, 504 -> if (detail.isNotBlank()) detail
+                else "Research providers are temporarily unavailable. Please retry."
+            else -> if (detail.isNotBlank()) detail
+                else "Research server error: HTTP $code"
+        }
     }
 
     fun decide(text: String, language: String, callback: (Result<JarvisAction>) -> Unit) {
