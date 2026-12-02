@@ -390,7 +390,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val service = JarvisAccessibilityService.instance
         val ok = when (decision.action) {
             "none" -> true
-            "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name") })
+            "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name").ifBlank { params.optString("name") } })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
             "open_url" -> BrowserAutomation.openHttps(this, params.optString("url"))
             "call_contact" -> requestContactDial(params.optString("contact_name"))
