@@ -5,7 +5,6 @@ import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
 import android.os.Bundle
-import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Locale
@@ -29,6 +28,24 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    fun getScreenSummary(): String {
+        val root = rootInActiveWindow ?: return "No active window"
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, 0)
+        return texts.take(40).joinToString(" | ").take(1500)
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo?, list: MutableList<String>, depth: Int) {
+        if (node == null || depth > 12 || list.size > 40) return
+        val text = node.text?.toString()?.trim()
+        val desc = node.contentDescription?.toString()?.trim()
+        if (!text.isNullOrBlank()) list.add(text)
+        else if (!desc.isNullOrBlank()) list.add(desc)
+        for (i in 0 until node.childCount) {
+            collectTexts(node.getChild(i), list, depth + 1)
+        }
     }
 
     fun clickText(target: String): Boolean {
@@ -73,17 +90,6 @@ class JarvisAccessibilityService : AccessibilityService() {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
-            .build()
-        return dispatchGesture(gesture, null, null)
-    }
-
-    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 350): Boolean {
-        val path = Path().apply {
-            moveTo(x1.toFloat(), y1.toFloat())
-            lineTo(x2.toFloat(), y2.toFloat())
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(100, 1500)))
             .build()
         return dispatchGesture(gesture, null, null)
     }
