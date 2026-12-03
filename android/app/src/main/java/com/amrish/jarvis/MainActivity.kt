@@ -683,6 +683,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
+        // Browser / search commands pehle handle karo
+        if (lower.contains("browser") || lower.contains("search") ||
+            lower.contains("google") || lower.contains("सर्च") ||
+            lower.contains("खोज") || lower.contains("vacancy") ||
+            lower.contains("government") || lower.contains("form fill") ||
+            lower.startsWith("open browser")) {
+            val query = command
+                .replace(Regex("(?i)(open\\s+)?(browser\\s+)?(search\\s+)?"), "")
+                .replace(Regex("(?i)\\s*(google|browser|search)\\s*"), " ")
+                .trim()
+                .ifBlank { command }
+            openBrowserResearch(query)
+            return true
+        }
+
         val appName = when {
             lower.startsWith("open app ") ->
                 command.substring(9).trim()
