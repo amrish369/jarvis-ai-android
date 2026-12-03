@@ -5,7 +5,10 @@ import org.json.JSONObject
 data class JarvisAction(
     val speechReply: String,
     val action: String,
-    val params: JSONObject
+    val params: JSONObject,
+    val done: Boolean = true,
+    val sessionId: String? = null,
+    val status: String? = null
 ) {
     companion object {
         private val allowedActions = setOf(
@@ -19,7 +22,10 @@ data class JarvisAction(
             return JarvisAction(
                 speechReply = speech.ifBlank { "I couldn't understand that command." },
                 action = action,
-                params = params
+                params = params,
+                done = json.optBoolean("done", true),
+                sessionId = json.optString("session_id").takeIf { it.isNotBlank() },
+                status = json.optString("status").takeIf { it.isNotBlank() }
             )
         }
     }
