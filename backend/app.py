@@ -8,11 +8,17 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
 
+# Groq (optional)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-app = FastAPI(title="Jarvis AI Command Gateway", version="1.1.0")
+# Gemini (free alternative)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+
+app = FastAPI(title="Jarvis AI Command Gateway", version="1.2.0")
 
 sessions: Dict[str, Dict] = {}
 SESSION_TTL = timedelta(minutes=15)
@@ -112,9 +118,38 @@ def cleanup_sessions():
     for sid in expired:
         sessions.pop(sid, None)
 
+async def call_gemini(messages: list) -> dict:
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY not set")
+    
+    # Convert messages to Gemini format
+    contents = []
+    for msg in messages:
+        role = "user" if msg["role"] == "user" else "model"
+        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
+    
+    payload = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 400,
+            "responseMimeType": "application/json"
+        }
+    }
+    
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            f"{GEMINI_URL}?key={GEMINI_API_KEY}",
+            json=payload
+        )
+        response.raise_for_status()
+        data = response.json()
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return validate_decision(json.loads(text))
+
 async def call_groq(messages: list) -> dict:
     if not GROQ_API_KEY:
-        raise HTTPException(status_code=503, detail="AI gateway is not configured")
+        raise ValueError("GROQ_API_KEY not set")
     payload = {
         "model": GROQ_MODEL,
         "temperature": 0.1,
@@ -132,10 +167,22 @@ async def call_groq(messages: list) -> dict:
         content = response.json()["choices"][0]["message"]["content"]
         return validate_decision(json.loads(content))
 
+async def call_llm(messages: list) -> dict:
+    # Try Gemini first (free), then Groq
+    if GEMINI_API_KEY:
+        try:
+            return await call_gemini(messages)
+        except Exception as e:
+            print(f"Gemini failed: {e}, trying Groq...")
+    if GROQ_API_KEY:
+        return await call_groq(messages)
+    raise HTTPException(status_code=503, detail="No AI provider configured (set GEMINI_API_KEY or GROQ_API_KEY)")
+
 @app.get("/health")
 async def health():
     cleanup_sessions()
-    return {"status": "ok", "model": GROQ_MODEL, "active_sessions": len(sessions)}
+    provider = "gemini" if GEMINI_API_KEY else ("groq" if GROQ_API_KEY else "none")
+    return {"status": "ok", "provider": provider, "active_sessions": len(sessions)}
 
 @app.post("/v1/task")
 async def start_task(req: TaskStartRequest):
@@ -146,7 +193,7 @@ async def start_task(req: TaskStartRequest):
         {"role": "user", "content": f"Language: {req.language}\nGoal: {req.text}"}
     ]
     try:
-        decision = await call_groq(messages)
+        decision = await call_llm(messages)
         sessions[session_id] = {
             "messages": messages + [{"role": "assistant", "content": json.dumps(decision)}],
             "created": datetime.utcnow(),
@@ -188,7 +235,7 @@ async def task_feedback(session_id: str, req: FeedbackRequest):
     session["steps"] += 1
 
     try:
-        decision = await call_groq(session["messages"])
+        decision = await call_llm(session["messages"])
         session["messages"].append({"role": "assistant", "content": json.dumps(decision)})
         status = "completed" if decision["done"] else "in_progress"
         return {
@@ -201,9 +248,8 @@ async def task_feedback(session_id: str, req: FeedbackRequest):
 
 @app.post("/v1/command")
 async def command(req: TaskStartRequest):
-    """Legacy single-shot endpoint. Prefer /v1/task for multi-step."""
     try:
-        decision = await call_groq([
+        decision = await call_llm([
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"Language: {req.language}\nRequest: {req.text}"}
         ])
