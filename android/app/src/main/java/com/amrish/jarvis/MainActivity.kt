@@ -1,7 +1,6 @@
 package com.amrish.jarvis
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -14,13 +13,11 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.view.Gravity
-import android.view.View
 import android.graphics.Color
 import android.graphics.Typeface
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
@@ -32,6 +29,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var language = "hi-IN"
     private val api = JarvisApi()
+    private var currentSessionId: String? = null
+    private var isTaskRunning = false
 
     private val micPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -120,6 +119,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun requestMicAndListen() {
+        if (isTaskRunning) {
+            setStatus("Task already running. Wait or restart app.")
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED) startListening()
         else micPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -148,7 +151,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     ?.firstOrNull().orEmpty()
                 if (spoken.isBlank()) { setStatus("No speech detected."); return }
                 transcript.text = "You: $spoken"
-                sendCommand(spoken)
+                startTask(spoken)
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -163,15 +166,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.startListening(intent)
     }
 
-    private fun sendCommand(text: String) {
+    private fun startTask(text: String) {
+        isTaskRunning = true
         setStatus("CONNECTING TO JARVIS…")
-        api.decide(text, language) { result ->
+        api.startTask(text, language) { result ->
             runOnUiThread {
-                result.onSuccess { decision ->
-                    transcript.text = "You: $text\n\nJarvis: ${decision.speechReply}"
-                    speak(decision.speechReply)
-                    dispatch(decision)
+                result.onSuccess { action ->
+                    currentSessionId = action.sessionId
+                    handleAction(action, text)
                 }.onFailure {
+                    isTaskRunning = false
                     setStatus("AI connection failed: ${it.message ?: "unknown error"}")
                     speak("AI server se connection nahi ho paaya.")
                 }
@@ -179,10 +183,44 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun dispatch(decision: JarvisAction) {
+    private fun handleAction(action: JarvisAction, originalText: String) {
+        transcript.text = "You: $originalText\n\nJarvis: ${action.speechReply}"
+        speak(action.speechReply)
+
+        if (action.done || action.action == "none") {
+            isTaskRunning = false
+            setStatus("READY")
+            return
+        }
+
+        val success = dispatch(action)
+        val error = if (!success) "Action failed" else null
+        val screenSummary = JarvisAccessibilityService.instance?.getScreenSummary()
+
+        val sid = currentSessionId
+        if (sid == null) {
+            isTaskRunning = false
+            setStatus("Session lost")
+            return
+        }
+
+        setStatus("WAITING FOR NEXT STEP…")
+        api.sendFeedback(sid, success, error, screenSummary) { fbResult ->
+            runOnUiThread {
+                fbResult.onSuccess { next ->
+                    handleAction(next, originalText)
+                }.onFailure {
+                    isTaskRunning = false
+                    setStatus("Feedback failed: ${it.message}")
+                }
+            }
+        }
+    }
+
+    private fun dispatch(decision: JarvisAction): Boolean {
         val params = decision.params
         val service = JarvisAccessibilityService.instance
-        val ok = when (decision.action) {
+        return when (decision.action) {
             "none" -> true
             "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name") })
             "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
@@ -192,12 +230,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "global_action" -> service?.global(params.optString("global_type")) ?: false
             else -> false
         }
-        if (!ok && decision.action != "none") {
-            setStatus(if (service == null && decision.action !in setOf("launch_app", "open_dialer"))
-                "Enable Jarvis in Accessibility settings first." else "Action could not be completed.")
-        } else setStatus("READY")
     }
-
 
     private fun setStatus(value: String) {
         status.text = value.uppercase(Locale.ROOT)
