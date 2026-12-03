@@ -1,6 +1,8 @@
 import json
 import os
-from typing import Literal, Any
+import uuid
+from typing import Literal, Any, Dict, Optional
+from datetime import datetime, timedelta
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -10,36 +12,51 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-app = FastAPI(title="Jarvis AI Command Gateway", version="1.0.0")
+app = FastAPI(title="Jarvis AI Command Gateway", version="1.1.0")
+
+sessions: Dict[str, Dict] = {}
+SESSION_TTL = timedelta(minutes=15)
 
 SYSTEM_PROMPT = """
-You are Jarvis AI, a careful Android voice assistant. Convert the user's explicit
-spoken request into exactly one JSON object with keys speech_reply, action, params.
+You are Jarvis AI, a careful multi-step Android voice assistant.
+The user gives a high-level goal. You plan and execute one action at a time.
+
 Allowed actions: launch_app, open_dialer, click_text, type_text, tap_xy, global_action, none.
-Allowed global_type values: HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG.
-Schema:
-{"speech_reply":"short Hindi or English response","action":"none",
- "params":{"package":"","app_name":"","phone_number":"","target_text":"","input_text":"","x":0,"y":0,"global_type":"HOME"}}
+Allowed global_type: HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG.
+
+Return exactly one JSON object:
+{
+  "speech_reply": "short response in user's language",
+  "action": "none",
+  "params": { ... },
+  "done": false,
+  "reason": "why this step"
+}
+
 Rules:
-- Return JSON only. Never markdown or extra keys.
-- Choose none when intent is unclear, informational, or unsafe.
-- Never infer coordinates. Use tap_xy only if the user explicitly gave screen coordinates.
-- click_text only for a visible UI label explicitly identified by the user.
-- type_text only when the user clearly asks to enter dictated text into the currently focused field.
-- Do not send messages, make purchases, delete data, change security settings, or submit forms
-  without a clear explicit instruction. If confirmation is needed, respond with action none.
-- For app launch, use known Android package names where reliable. Common aliases:
-  YouTube=com.google.android.youtube, WhatsApp=com.whatsapp,
-  Chrome=com.android.chrome, Settings=com.android.settings,
-  Maps=com.google.android.apps.maps, Gmail=com.google.android.gm. Prefer launch_app with app_name for any other installed app; Android resolves it against installed launchable apps.
-- For a request to open the phone dial pad or prepare a number, use open_dialer with phone_number optional. This opens ACTION_DIAL only; never place calls.
-- Keep speech_reply concise and in the user's language.
+- Return JSON only. No markdown.
+- Set done=true only when the original goal is fully completed or impossible.
+- Choose none + done=true for informational answers or when confirmation is needed.
+- Never infer coordinates. Use tap_xy only if user gave exact numbers.
+- Prefer click_text with exact visible labels.
+- Prefer launch_app with app_name for most apps.
+- open_dialer only opens the dialer, never places a call.
+- Do not send messages, make payments, delete data, or change security settings without clear explicit instruction.
+- If previous action failed, try a different approach or stop.
+- Keep speech_reply concise.
+- Maximum 8 steps per task.
 """
 
-class CommandRequest(BaseModel):
+class TaskStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=1500)
     language: Literal["hi-IN", "en-IN"] = "hi-IN"
+
+class FeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    success: bool
+    error: Optional[str] = None
+    screen_summary: Optional[str] = Field(None, max_length=2000)
 
 ALLOWED_ACTIONS = {"launch_app", "open_dialer", "click_text", "type_text", "tap_xy", "global_action", "none"}
 ALLOWED_GLOBAL = {"HOME", "BACK", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "POWER_DIALOG"}
@@ -47,13 +64,16 @@ ALLOWED_GLOBAL = {"HOME", "BACK", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", 
 def validate_decision(data: Any) -> dict:
     if not isinstance(data, dict):
         raise ValueError("Response must be an object")
-    if set(data.keys()) != {"speech_reply", "action", "params"}:
-        raise ValueError("Unexpected response keys")
+    required = {"speech_reply", "action", "params", "done"}
+    if not required.issubset(data.keys()):
+        raise ValueError("Missing required keys")
     if data["action"] not in ALLOWED_ACTIONS:
         raise ValueError("Unsupported action")
     if not isinstance(data["speech_reply"], str) or len(data["speech_reply"]) > 500:
         raise ValueError("Invalid speech_reply")
-    params = data["params"]
+    if not isinstance(data["done"], bool):
+        raise ValueError("done must be boolean")
+    params = data.get("params", {})
     if not isinstance(params, dict):
         raise ValueError("params must be an object")
     if data["action"] == "global_action" and params.get("global_type") not in ALLOWED_GLOBAL:
@@ -62,45 +82,116 @@ def validate_decision(data: Any) -> dict:
         x, y = params.get("x"), params.get("y")
         if not isinstance(x, int) or not isinstance(y, int) or not (0 <= x <= 10000 and 0 <= y <= 10000):
             raise ValueError("Invalid coordinates")
-    for key in ("package", "app_name", "phone_number", "target_text", "input_text", "global_type"):
-        if key in params and (not isinstance(params[key], str) or len(params[key]) > 4000):
-            raise ValueError("Invalid parameter")
     return {
         "speech_reply": data["speech_reply"],
         "action": data["action"],
-        "params": params
+        "params": params,
+        "done": data["done"],
+        "reason": data.get("reason", "")
     }
 
-@app.get("/health")
-async def health():
-    return {"status": "ok", "model": GROQ_MODEL}
+def cleanup_sessions():
+    now = datetime.utcnow()
+    expired = [sid for sid, s in sessions.items() if now - s["created"] > SESSION_TTL]
+    for sid in expired:
+        sessions.pop(sid, None)
 
-@app.post("/v1/command")
-async def command(req: CommandRequest):
+async def call_groq(messages: list) -> dict:
     if not GROQ_API_KEY:
         raise HTTPException(status_code=503, detail="AI gateway is not configured")
     payload = {
         "model": GROQ_MODEL,
-        "temperature": 0,
-        "max_tokens": 350,
+        "temperature": 0.1,
+        "max_tokens": 400,
         "response_format": {"type": "json_object"},
-        "messages": [
+        "messages": messages
+    }
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            GROQ_URL,
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            json=payload
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"]
+        return validate_decision(json.loads(content))
+
+@app.get("/health")
+async def health():
+    cleanup_sessions()
+    return {"status": "ok", "model": GROQ_MODEL, "active_sessions": len(sessions)}
+
+@app.post("/v1/task")
+async def start_task(req: TaskStartRequest):
+    cleanup_sessions()
+    session_id = str(uuid.uuid4())
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"Language: {req.language}\nGoal: {req.text}"}
+    ]
+    try:
+        decision = await call_groq(messages)
+        sessions[session_id] = {
+            "messages": messages + [{"role": "assistant", "content": json.dumps(decision)}],
+            "created": datetime.utcnow(),
+            "steps": 1,
+            "goal": req.text,
+            "language": req.language
+        }
+        return {
+            "session_id": session_id,
+            "status": "in_progress" if not decision["done"] else "completed",
+            **decision
+        }
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to start task: {str(e)[:180]}")
+
+@app.post("/v1/task/{session_id}/feedback")
+async def task_feedback(session_id: str, req: FeedbackRequest):
+    cleanup_sessions()
+    session = sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found or expired")
+    if session["steps"] >= 8:
+        return {
+            "session_id": session_id,
+            "status": "failed",
+            "speech_reply": "Too many steps. Task stopped.",
+            "action": "none",
+            "params": {},
+            "done": True
+        }
+
+    feedback_text = f"Previous action success: {req.success}"
+    if req.error:
+        feedback_text += f". Error: {req.error}"
+    if req.screen_summary:
+        feedback_text += f". Screen summary: {req.screen_summary[:800]}"
+
+    session["messages"].append({"role": "user", "content": feedback_text})
+    session["steps"] += 1
+
+    try:
+        decision = await call_groq(session["messages"])
+        session["messages"].append({"role": "assistant", "content": json.dumps(decision)})
+        status = "completed" if decision["done"] else "in_progress"
+        return {
+            "session_id": session_id,
+            "status": status,
+            **decision
+        }
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Feedback processing failed: {str(e)[:180]}")
+
+@app.post("/v1/command")
+async def command(req: TaskStartRequest):
+    """Legacy single-shot endpoint. Prefer /v1/task for multi-step."""
+    try:
+        decision = await call_groq([
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"Language: {req.language}\nRequest: {req.text}"}
-        ]
-    }
-    try:
-        async with httpx.AsyncClient(timeout=25) as client:
-            response = await client.post(
-                GROQ_URL,
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json=payload
-            )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
-            decision = validate_decision(json.loads(content))
-            return decision
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=502, detail=f"Groq upstream error: {exc.response.status_code}")
-    except (httpx.HTTPError, KeyError, IndexError, json.JSONDecodeError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"AI response could not be processed: {str(exc)[:180]}")
+        ])
+        decision["done"] = True
+        return decision
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"AI response could not be processed: {str(e)[:180]}")
