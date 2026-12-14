@@ -54,6 +54,7 @@ class AgentApi {
         steps: JSONArray,
         screen: String,
         foregroundApp: String,
+        screenshot: String?,
         callback: (Result<AgentAction>) -> Unit
     ) {
         val body = JSONObject()
@@ -62,8 +63,12 @@ class AgentApi {
             .put("steps", steps)
             .put("screen", screen.take(6000))
             .put("foreground_app", foregroundApp.take(120))
+        // Small JPEG (base64) only when vision is needed; the gateway sends it to a vision model.
+        if (!screenshot.isNullOrEmpty() && screenshot.length <= MAX_SCREENSHOT_CHARS) body.put("screenshot", screenshot)
         post("/v1/agent/step", body) { r -> callback(r.mapCatching { AgentAction.parse(it) }) }
     }
+
+    private companion object { const val MAX_SCREENSHOT_CHARS = 1_400_000 }
 
     /** Web research with a spoken answer. */
     fun research(query: String, language: String, callback: (Result<String>) -> Unit) {

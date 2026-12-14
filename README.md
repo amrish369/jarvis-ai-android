@@ -120,3 +120,23 @@ Run locally: `cd backend && pip install -r requirements-dev.txt && pytest -q tes
 
 ## CI / releases
 `.github/workflows/android-apk.yml` runs on every push and PR: backend tests → Android unit tests + lint → debug APK, plus a signed release APK when the signing secrets are set. A stable GitHub Release (used by the in-app updater) is published only from **Actions → Run workflow → release = true**, and only when every job passed.
+
+## v1.3 — offline wake word, screen vision, floating bubble
+
+### Offline "Hey Jarvis"
+- Menu → **Start wake listening**. The first time, the app downloads the small Indian-English [Vosk](https://alphacephei.com/vosk/) model (about 37 MB) into app storage. After that the wake word is detected **on the phone, without internet**, using a tiny grammar (`jarvis`, `hey jarvis`), so false wakes and battery use stay low.
+- Until the model is downloaded, or if the download fails, the old online Android speech loop is used as a fallback.
+- When you say "Jarvis", the wake listener releases the mic and Control X listens for your command **on top of the current app** (through the accessibility service). Listening resumes on its own once the conversation, the agent and its voice are finished.
+- The microphone notification stays visible with a Stop button. Settings → **Offline "Hey Jarvis" model** turns the offline engine off.
+- Native code ships for `arm64-v8a` and `armeabi-v7a` only, which covers phones. x86 emulators are not supported for the wake word.
+
+### Screen vision for the agent (Android 11+)
+- When the accessibility text isn't enough, the agent attaches a small screenshot (720 px JPEG) to `/v1/agent/step`. That happens when the screen has fewer than 8 readable elements, when the last step failed or was a point tap, or when the goal talks about the screen ("screen par kya dikh raha hai", photo, icon, game…).
+- The Worker sends it to Gemini 2.5 Flash. The model can then use the new `tap_point {x, y, label}` action, where coordinates are 0–1000 of the screenshot. `tap_point` is accepted only when a screenshot was used. Risky labels (send, pay, delete…) still ask for your OK.
+- Control X hides its own overlays during capture. Banking, UPI and trading apps are never captured. Android blacks out secure screens (`FLAG_SECURE`) on its own.
+- Settings → **Screen vision for the agent** turns it off. The accessibility config now declares `canTakeScreenshot`, so after updating you may need to toggle Control X off and on in Accessibility.
+- **Gateway:** this needs Worker v4 (`cloudflare/worker/worker.js`) deployed, plus `GEMINI_API_KEY` set. Older Workers ignore the screenshot, so the app keeps working text-only.
+
+### Floating Jarvis bubble
+- Settings → **Floating Jarvis bubble**. A draggable **J** button floats over every app. It's an accessibility overlay, so it needs no "display over other apps" permission.
+- Tap it and speak to send the command to the agent right where you are. Tap it again while the agent runs to stop it. Long-press opens Control X. Drag it to move; it snaps to the nearest edge and remembers its place.
