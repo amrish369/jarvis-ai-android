@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.amrish.jarvis.auth.AuthStore.init(this)
         window.statusBarColor = Color.rgb(5, 11, 20)
         window.navigationBarColor = Color.rgb(5, 11, 20)
         tts = TextToSpeech(this, this)
@@ -327,11 +328,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val languageLabel =
             if (language == "hi-IN") "Switch to English" else "Switch to Hindi"
 
+        val pairLabel = if (com.amrish.jarvis.auth.AuthStore.isPaired())
+            "Device paired (${com.amrish.jarvis.auth.AuthStore.daysLeft()} days left)"
+        else "Pair this device"
+
         val items = arrayOf(
             languageLabel,
             "Permissions & access",
             "Check for updates",
-            "Accessibility settings"
+            "Accessibility settings",
+            pairLabel
         )
 
         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -348,6 +354,55 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     1 -> showPermissionCenter()
                     2 -> appUpdater.checkForUpdate(force = true)
                     3 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    4 -> showPairingDialog()
+                }
+            }
+            .show()
+    }
+
+    private fun showPairingDialog() {
+        val store = com.amrish.jarvis.auth.AuthStore
+        if (store.isPaired()) {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Device paired")
+                .setMessage("This phone has its own access key, valid for ${store.daysLeft()} more days. " +
+                    "Unpair to remove it from this phone.")
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Re-pair") { _, _ -> askPairingCode() }
+                .setNeutralButton("Unpair") { _, _ ->
+                    store.clear()
+                    setStatus("DEVICE UNPAIRED")
+                }
+                .show()
+        } else askPairingCode()
+    }
+
+    private fun askPairingCode() {
+        val input = EditText(this).apply {
+            hint = "Pairing code"
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pair this device")
+            .setMessage("Enter the pairing code you set on the server. The code is sent once over HTTPS " +
+                "and is not stored on the phone.")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Pair") { _, _ ->
+                setStatus("PAIRING…")
+                val device = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim()
+                com.amrish.jarvis.auth.PairingApi().pair(input.text.toString(), device) { result ->
+                    runOnUiThread {
+                        result.onSuccess {
+                            setStatus("DEVICE PAIRED")
+                            transcript.text = "Device paired. Access valid for ${com.amrish.jarvis.auth.AuthStore.daysLeft()} days."
+                        }.onFailure { e ->
+                            setStatus("PAIRING FAILED")
+                            transcript.text = e.message ?: "Pairing failed."
+                        }
+                    }
                 }
             }
             .show()

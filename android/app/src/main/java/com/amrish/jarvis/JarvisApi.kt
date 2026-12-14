@@ -37,8 +37,8 @@ class JarvisApi {
             .url(BuildConfig.API_BASE_URL.trimEnd('/') + "/v1/research")
             .post(body)
 
-        if (BuildConfig.API_TOKEN.isNotBlank()) {
-            requestBuilder.header("Authorization", "Bearer " + BuildConfig.API_TOKEN)
+        com.amrish.jarvis.auth.AuthStore.bearer()?.let {
+            requestBuilder.header("Authorization", "Bearer $it")
         }
 
         client.newCall(requestBuilder.build()).enqueue(object : okhttp3.Callback {
@@ -49,6 +49,7 @@ class JarvisApi {
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.use {
                     if (!it.isSuccessful) {
+                        if (it.code == 401) com.amrish.jarvis.auth.AuthStore.onUnauthorized()
                         callback(Result.failure(
                             IllegalStateException(
                                 researchErrorMessage(it.code, it.body?.string())
@@ -76,7 +77,7 @@ class JarvisApi {
         }
 
         return when (code) {
-            401 -> "Authentication failed. Check app configuration."
+            401 -> "Not authorised. Open Settings → Pair this device."
             429 -> "Research service is busy. Please try again shortly."
             502, 503, 504 -> if (detail.isNotBlank()) detail
                 else "Research providers are temporarily unavailable. Please retry."
@@ -96,11 +97,8 @@ class JarvisApi {
             .url(BuildConfig.API_BASE_URL.trimEnd('/') + "/v1/command")
             .post(body)
 
-        if (BuildConfig.API_TOKEN.isNotBlank()) {
-            requestBuilder.header(
-                "Authorization",
-                "Bearer " + BuildConfig.API_TOKEN
-            )
+        com.amrish.jarvis.auth.AuthStore.bearer()?.let {
+            requestBuilder.header("Authorization", "Bearer $it")
         }
 
         client.newCall(requestBuilder.build()).enqueue(object : okhttp3.Callback {
@@ -111,8 +109,12 @@ class JarvisApi {
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.use {
                     if (!it.isSuccessful) {
+                        if (it.code == 401) com.amrish.jarvis.auth.AuthStore.onUnauthorized()
                         callback(Result.failure(
-                            IllegalStateException("AI server error: HTTP ${it.code}")
+                            IllegalStateException(
+                                if (it.code == 401) "Not authorised. Open Settings → Pair this device."
+                                else "AI server error: HTTP ${it.code}"
+                            )
                         ))
                         return
                     }
