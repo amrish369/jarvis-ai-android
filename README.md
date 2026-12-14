@@ -20,16 +20,23 @@ This repository is a Kotlin Android companion for the AMRISH VOICE OS architectu
 - The AI output is schema-validated and actions are restricted to an allowlist. Do not expose the backend publicly without HTTPS, authentication, rate limits and abuse monitoring.
 - Do not put `GROQ_API_KEY` in the APK, source control, or `local.properties`.
 
-## Multi-step Agent Loop (new)
-The backend now supports stateful multi-step tasks:
+## Multi-step phone agent (v1.2)
+The live server is the Cloudflare Worker in `worker/worker.js` (deployed as `jarvis-ai-gateway`).
+`backend/app.py` is the older FastAPI prototype and is not used by the app.
 
-1. App sends goal to `POST /v1/task`
-2. Backend returns first action + `session_id`
-3. App executes action, sends feedback (`success`, optional screen summary) to `POST /v1/task/{session_id}/feedback`
-4. Backend decides next action
-5. Loop continues until `done: true` or max 8 steps
+1. You speak a goal ("YouTube par lofi chalao", "Rahul ko WhatsApp par hi bhejo").
+2. The app sends the goal, the steps done so far and the current screen (numbered elements) to `POST /v1/agent/step`.
+3. The worker returns ONE next action; the app runs it, waits for the screen to load, reads it again and repeats.
+4. Stops when the goal is done, you press STOP (in the app or the floating button over other apps), or after 20 steps.
 
-Screen summary (visible text nodes) is sent after each action so the model has basic eyes.
+Actions: launch_app, open_url, web_search, youtube, maps, research_web, set_alarm, set_timer, open_dialer, call,
+compose_sms, whatsapp, click (by element number), click_text, long_press, type_text, scroll, global_action, wait,
+torch, volume, media, open_settings, none.
+
+Safety: anything that sends, calls, pays, buys, deletes, posts or books shows an **Allow / Cancel** box on screen first
+(checked on the server and again on the phone). Banking/UPI/wallet/trading apps and finance sites stay blocked.
+
+Worker tests: `node worker/worker.test.mjs` (also run in GitHub Actions).
 
 ## Project structure
 ```text
@@ -46,9 +53,15 @@ AMRISH_VOICE_OS/
 │           │   ├── JarvisAccessibilityService.kt
 │           │   ├── JarvisApi.kt
 │           │   ├── JarvisAction.kt
+│           │   ├── AgentRunner.kt
+│           │   ├── ActionExecutor.kt
+│           │   ├── ContactResolver.kt
 │           │   └── AppCatalog.kt
 │           └── res/xml/accessibility_service_config.xml
-├── backend/
+├── worker/                  # live Cloudflare Worker (jarvis-ai-gateway)
+│   ├── worker.js
+│   └── worker.test.mjs
+├── backend/                 # legacy FastAPI prototype
 │   ├── app.py
 │   └── requirements.txt
 ├── .github/workflows/build.yml
