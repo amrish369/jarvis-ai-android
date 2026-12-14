@@ -37,7 +37,7 @@ assert.equal((await call("/v1/agent/step", { goal: "x" }, "wrong")).status, 401)
 assert.equal((await call("/v1/agent/step", { goal: "" })).status, 422);
 assert.equal((await call("/v1/task", { text: "x" })).status, 404);
 const h = await worker.fetch(new Request("https://x/health"), env);
-assert.equal((await h.json()).version, 3);
+assert.equal((await h.json()).version, 4);
 
 // agent with a mocked provider
 const realFetch = globalThis.fetch;
@@ -46,5 +46,36 @@ const r = await agentStep({ goal: "Rahul ko hi bhejo", steps: [], screen }, { GR
 assert.equal(r.action, "click"); assert.equal(r.requires_confirmation, true); assert.equal(r.provider, "groq");
 const limit = await agentStep({ goal: "x", steps: Array(20).fill({ action: "wait", ok: true }) }, { GROQ_API_KEY: "k" });
 assert.equal(limit.done, true);
+
+// vision: tap_point only with a screenshot, coordinates 0-1000, risky labels need confirmation
+const { validScreenshot } = await import("../worker.js");
+bad({ speech_reply: "x", action: "tap_point", params: { x: 500, y: 500 } });
+assert.equal(validateAgentDecision({ speech_reply: "Like daba raha hoon", action: "tap_point", params: { x: "512", y: 300, label: "Like" } }, "", { vision: true }).params.x, 512);
+assert.throws(() => validateAgentDecision({ speech_reply: "x", action: "tap_point", params: { x: 1200, y: 10 } }, "", { vision: true }));
+assert.equal(validateAgentDecision({ speech_reply: "x", action: "tap_point", params: { x: 10, y: 10, label: "Send" } }, "", { vision: true }).requires_confirmation, true);
+const shot = "A".repeat(400);
+assert.ok(validScreenshot(shot) && !validScreenshot("not base64!") && !validScreenshot("QQ=="));
+assert.equal((await call("/v1/agent/step", { goal: "x", screenshot: "bad data!!" })).status, 422);
+
+// screenshot goes to Gemini with the image inline
+let sentToGemini = null;
+globalThis.fetch = async (url, init) => {
+  if (String(url).includes("generativelanguage")) {
+    sentToGemini = JSON.parse(init.body);
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"speech_reply":"Icon daba raha hoon","action":"tap_point","params":{"x":850,"y":120,"label":"Search icon"},"done":false}' }] } }] }), { status: 200 });
+  }
+  return new Response("{}", { status: 500 });
+};
+const v = await agentStep({ goal: "search kholo", steps: [], screen: "", screenshot: shot }, { GEMINI_API_KEY: "g", GROQ_API_KEY: "k" });
+assert.equal(v.action, "tap_point"); assert.equal(v.provider, "gemini-vision"); assert.equal(v.requires_confirmation, false);
+assert.equal(sentToGemini.contents[0].parts[1].inline_data.mime_type, "image/jpeg");
+
+// vision failure falls back to the text agent, which cannot use tap_point
+globalThis.fetch = async (url) => String(url).includes("generativelanguage")
+  ? new Response("{}", { status: 503 })
+  : new Response(JSON.stringify({ choices: [{ message: { content: '{"speech_reply":"Back","action":"global_action","params":{"global_type":"BACK"},"done":false}' } }] }), { status: 200 });
+const f = await agentStep({ goal: "x", steps: [], screen: "", screenshot: shot }, { GEMINI_API_KEY: "g", GROQ_API_KEY: "k" });
+assert.equal(f.action, "global_action"); assert.equal(f.provider, "groq");
+
 globalThis.fetch = realFetch;
 console.log("worker tests passed");

@@ -14,7 +14,7 @@ data class AgentAction(
         val allowedActions = setOf(
             "launch_app", "open_url", "web_search", "youtube", "maps", "research_web",
             "set_alarm", "set_timer", "open_dialer", "call", "compose_sms", "whatsapp",
-            "click", "click_text", "long_press", "type_text", "scroll", "global_action",
+            "click", "click_text", "long_press", "tap_point", "type_text", "scroll", "global_action",
             "wait", "torch", "volume", "open_settings", "media", "none"
         )
 

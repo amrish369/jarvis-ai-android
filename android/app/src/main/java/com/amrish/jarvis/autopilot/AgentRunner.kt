@@ -1,8 +1,10 @@
 package com.amrish.jarvis.autopilot
 
 import com.amrish.jarvis.JarvisAccessibilityService
+import com.amrish.jarvis.Prefs
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -83,7 +85,35 @@ object AgentRunner {
         val screen = service?.describeScreen().orEmpty()
         val fg = service?.foregroundPackage().orEmpty()
         status("THINKING… (step ${steps.length() + 1})")
-        api.agentStep(goal, language, steps, screen, fg) { result ->
+        if (service != null && Prefs.visionEnabled(appContext) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && needsVision(screen)) {
+            service.captureScreenJpeg { shot ->
+                if (cancelled || id != runId) return@captureScreenJpeg
+                if (shot != null) status("LOOKING AT SCREEN… (step ${steps.length() + 1})")
+                askServer(id, screen, fg, shot)
+            }
+        } else askServer(id, screen, fg, null)
+    }
+
+    /**
+     * Vision is used only when the accessibility text is not enough: few readable elements,
+     * the last step failed or was a point tap, or the goal is about what is on the screen.
+     */
+    internal fun needsVision(screen: String): Boolean {
+        val elements = screen.lineSequence().count { it.startsWith("[") }
+        if (screen.startsWith("Financial app")) return false
+        if (elements < 8) return true
+        val last = if (steps.length() > 0) steps.optJSONObject(steps.length() - 1) else null
+        if (last != null && (!last.optBoolean("ok", true) || last.optString("action") == "tap_point")) return true
+        return VISION_WORDS.containsMatchIn(goal)
+    }
+
+    private val VISION_WORDS = Regex(
+        "(?i)screen|screenshot|dikh|dekh|photo|image|picture|tasveer|kya likha|read this|padh|icon|color|colour|chart|game"
+    )
+
+    private fun askServer(id: Int, screen: String, fg: String, screenshot: String?) {
+        api.agentStep(goal, language, steps, screen, fg, screenshot) { result ->
             main.post {
                 if (cancelled || id != runId) return@post
                 result.onSuccess { handle(id, it) }
@@ -106,7 +136,8 @@ object AgentRunner {
         val needsConfirm = a.requiresConfirmation || a.action == "call" ||
             (a.action == "click" && AgentAction.isRiskyLabel(service?.labelAt(a.params.optInt("index", -1)).orEmpty())) ||
             (a.action == "long_press" && AgentAction.isRiskyLabel(service?.labelAt(a.params.optInt("index", -1)).orEmpty())) ||
-            (a.action == "click_text" && AgentAction.isRiskyLabel(a.params.optString("target_text")))
+            (a.action == "click_text" && AgentAction.isRiskyLabel(a.params.optString("target_text"))) ||
+            (a.action == "tap_point" && AgentAction.isRiskyLabel(a.params.optString("label")))
         if (!needsConfirm) { run(id, a); return }
 
         if (service == null) {
@@ -136,6 +167,7 @@ object AgentRunner {
             "call" -> "Call ${p.optString("contact_name").ifBlank { p.optString("phone_number") }}?"
             "click", "long_press" -> "Tap \"${s.labelAt(p.optInt("index", -1)).take(60)}\"? ${a.speechReply}"
             "click_text" -> "Tap \"${p.optString("target_text").take(60)}\"? ${a.speechReply}"
+            "tap_point" -> "Tap \"${p.optString("label").ifBlank { "this spot" }.take(60)}\"? ${a.speechReply}"
             else -> a.speechReply.ifBlank { "${a.action} ${p}" }
         }
     }
@@ -173,7 +205,7 @@ object AgentRunner {
     /** Time for the next screen to load before reading it. */
     private fun settleDelay(action: String): Long = when (action) {
         "launch_app", "open_url", "web_search", "youtube", "maps", "whatsapp", "compose_sms", "open_settings", "call", "open_dialer" -> 2500L
-        "click", "click_text", "long_press", "global_action" -> 1500L
+        "click", "click_text", "long_press", "tap_point", "global_action" -> 1500L
         "scroll", "type_text" -> 900L
         else -> 600L
     }

@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.amrish.jarvis.auth.AuthStore.init(this)
+        language = Prefs.language(this)
         window.statusBarColor = Color.rgb(5, 11, 20)
         window.navigationBarColor = Color.rgb(5, 11, 20)
         tts = TextToSpeech(this, this)
@@ -346,12 +347,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "Device paired (${com.amrish.jarvis.auth.AuthStore.daysLeft()} days left)"
         else "Pair this device"
 
+        val bubbleLabel = "Floating Jarvis bubble: " + if (Prefs.bubbleEnabled(this)) "ON" else "OFF"
+        val visionLabel = "Screen vision for the agent: " + if (Prefs.visionEnabled(this)) "ON" else "OFF"
+        val wakeLabel = "Offline \"Hey Jarvis\" model: " + when {
+            !Prefs.offlineWakeEnabled(this) -> "OFF"
+            com.amrish.jarvis.voice.VoskModelManager.isReady(this) -> "ON (downloaded)"
+            else -> "ON (downloads on first use, 37 MB)"
+        }
+
         val items = arrayOf(
             languageLabel,
             "Permissions & access",
             "Check for updates",
             "Accessibility settings",
-            pairLabel
+            pairLabel,
+            bubbleLabel,
+            visionLabel,
+            wakeLabel
         )
 
         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -360,6 +372,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 when (which) {
                     0 -> {
                         language = if (language == "hi-IN") "en-IN" else "hi-IN"
+                        Prefs.setLanguage(this, language)
                         setStatus(
                             if (language == "hi-IN") "LANGUAGE: HINDI"
                             else "LANGUAGE: ENGLISH"
@@ -369,9 +382,42 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     2 -> appUpdater.checkForUpdate(force = true)
                     3 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     4 -> showPairingDialog()
+                    5 -> toggleBubble()
+                    6 -> {
+                        val on = !Prefs.visionEnabled(this)
+                        Prefs.setVisionEnabled(this, on)
+                        setStatus(if (on) "SCREEN VISION ON (Android 11+)" else "SCREEN VISION OFF")
+                        if (on) transcript.text = "When an app's text can't be read, the agent sends a small screenshot " +
+                            "to the AI so it can see the screen. Banking/UPI apps are never captured."
+                    }
+                    7 -> {
+                        val on = !Prefs.offlineWakeEnabled(this)
+                        Prefs.setOfflineWakeEnabled(this, on)
+                        setStatus(if (on) "OFFLINE WAKE WORD ON" else "OFFLINE WAKE WORD OFF")
+                        transcript.text = "Restart wake listening from the menu to apply."
+                    }
                 }
             }
             .show()
+    }
+
+    private fun toggleBubble() {
+        val on = !Prefs.bubbleEnabled(this)
+        Prefs.setBubbleEnabled(this, on)
+        val service = JarvisAccessibilityService.instance
+        if (!on) {
+            service?.hideBubble()
+            setStatus("BUBBLE OFF")
+            return
+        }
+        if (service == null) {
+            setStatus("Enable Control X in Accessibility to show the bubble")
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return
+        }
+        service.showBubble()
+        setStatus("BUBBLE ON")
+        transcript.text = "Tap the J bubble in any app and speak. Long-press opens Control X. Drag to move it."
     }
 
     private fun showPairingDialog() {
@@ -532,6 +578,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun startConversation() {
         continuousMode = true
+        com.amrish.jarvis.voice.VoiceState.conversationActive = true
         setStatus("CONTINUOUS CONVERSATION STARTING")
         requestMicAndListen()
     }
@@ -539,6 +586,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun stopConversation() {
         AgentRunner.stop()
         continuousMode = false
+        com.amrish.jarvis.voice.VoiceState.conversationActive = false
         restartPending = false
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
@@ -1082,6 +1130,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         AgentRunner.listener = null
         continuousMode = false
+        com.amrish.jarvis.voice.VoiceState.conversationActive = false
         restartPending = false
         speechRecognizer?.destroy()
         tts?.stop()

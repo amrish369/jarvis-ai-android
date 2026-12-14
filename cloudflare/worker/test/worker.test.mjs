@@ -20,7 +20,7 @@ const call = async (path, opts, env = ENV) => { const r = await worker.fetch(req
 
 test("health is public, reports version and has no CORS", async () => {
   const r = await call("/health", { method: "GET" });
-  assert.equal(r.status, 200); assert.equal(r.body.version, 3); assert.equal(r.body.pairing_enabled, true);
+  assert.equal(r.status, 200); assert.equal(r.body.version, 4); assert.equal(r.body.pairing_enabled, true);
   assert.equal(r.headers.get("Access-Control-Allow-Origin"), null);
 });
 test("protected routes need a valid token", async () => {

@@ -62,6 +62,7 @@ class ActionExecutor(private val app: Context) {
             }
             "click" -> service?.let { if (it.clickIndex(p.optInt("index", -1))) null else "Could not click element ${p.optInt("index")}" } ?: NO_SERVICE
             "click_text" -> service?.let { if (it.clickText(p.optString("target_text"))) null else "Text not found on screen: ${p.optString("target_text")}" } ?: NO_SERVICE
+            "tap_point" -> service?.let { if (it.tapNormalized(p.optInt("x", -1), p.optInt("y", -1))) null else "Could not tap that point" } ?: NO_SERVICE
             "long_press" -> service?.let { if (it.longPressIndex(p.optInt("index", -1))) null else "Long press failed" } ?: NO_SERVICE
             "type_text" -> service?.let {
                 val idx = if (p.has("index")) p.optInt("index") else null

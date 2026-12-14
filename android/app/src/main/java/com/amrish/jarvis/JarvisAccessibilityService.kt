@@ -2,7 +2,27 @@ package com.amrish.jarvis
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Base64
+import android.view.Display
+import android.widget.Toast
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
+import com.amrish.jarvis.autopilot.AgentRunner
+import com.amrish.jarvis.overlay.FloatingBubble
+import com.amrish.jarvis.voice.VoiceState
+import java.io.ByteArrayOutputStream
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -32,6 +52,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         fun isEnabled(): Boolean = instance != null
         private const val MAX_ELEMENTS = 70
+        private const val SCREENSHOT_WIDTH = 720
     }
 
     /** Nodes from the last screen snapshot, by the index the AI sees. */
@@ -39,9 +60,14 @@ class JarvisAccessibilityService : AccessibilityService() {
     private var stopView: View? = null
     private var confirmView: View? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var bubble: FloatingBubble? = null
+    private var commandRecognizer: SpeechRecognizer? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        if (Prefs.bubbleEnabled(this)) showBubble()
     }
 
     @Volatile private var lastEventPackage: String? = null
@@ -54,6 +80,8 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         hideStopButton()
         hideConfirmation()
+        hideBubble()
+        endCommandListening()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -354,5 +382,165 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun hideConfirmation() {
         confirmView?.let { try { wm.removeView(it) } catch (_: Exception) { } }
         confirmView = null
+    }
+
+    // ── floating bubble + in-place voice command ──
+
+    fun showBubble() {
+        if (bubble?.isShown == true) return
+        bubble = FloatingBubble(this, wm,
+            onTap = { listenForCommand() },
+            onLongPress = { openControlX() }
+        ).also { it.show() }
+    }
+
+    fun hideBubble() {
+        bubble?.hide()
+        bubble = null
+    }
+
+    private fun openControlX() {
+        val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        try { startActivity(i) } catch (_: Exception) { }
+    }
+
+    /**
+     * Listens for one command on top of whatever app is open and hands it to the agent.
+     * Used by the bubble and by the "Hey Jarvis" wake word. Tapping while the agent runs stops it.
+     */
+    fun listenForCommand() {
+        mainHandler.post {
+            if (AgentRunner.running) { AgentRunner.stop(); return@post }
+            if (commandRecognizer != null) { endCommandListening(); return@post }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                toast("Microphone permission chahiye — Control X kholo")
+                openControlX()
+                return@post
+            }
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("Speech recognition is not available"); return@post }
+            val lang = Prefs.language(this)
+            VoiceState.bubbleListening = true
+            bubble?.setListening(true)
+            beep()
+            val rec = SpeechRecognizer.createSpeechRecognizer(this)
+            commandRecognizer = rec
+            rec.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+                override fun onError(error: Int) {
+                    endCommandListening()
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        toast(if (lang == "en-IN") "Didn't catch that" else "Samajh nahi aaya, dobara bolo")
+                }
+                override fun onResults(results: Bundle?) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                    endCommandListening()
+                    if (spoken.isBlank()) return
+                    toast("You: $spoken")
+                    AgentRunner.init(this@JarvisAccessibilityService)
+                    AgentRunner.start(spoken, lang)
+                }
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            try { rec.startListening(intent) } catch (_: Exception) { endCommandListening() }
+        }
+    }
+
+    private fun endCommandListening() {
+        commandRecognizer?.let { try { it.cancel(); it.destroy() } catch (_: Exception) { } }
+        commandRecognizer = null
+        VoiceState.bubbleListening = false
+        bubble?.setListening(false)
+    }
+
+    private fun beep() {
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+            mainHandler.postDelayed({ tone.release() }, 300)
+        } catch (_: Exception) { }
+    }
+
+    private fun toast(text: String) = mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
+
+    // ── vision: screenshot for the agent (Android 11+) ──
+
+    /**
+     * Captures the screen as a small JPEG (base64), with Control X's own overlays hidden.
+     * Returns null on Android 10 and older, on financial apps, on secure screens or on any error.
+     */
+    fun captureScreenJpeg(callback: (String?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { callback(null); return }
+        if (isFinancialScreen()) { callback(null); return }
+        captureR(callback)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun captureR(callback: (String?) -> Unit) {
+        val hidden = listOfNotNull(stopView, confirmView).onEach { it.alpha = 0f }
+        bubble?.setVisible(false)
+        fun restore() { hidden.forEach { it.alpha = 1f }; bubble?.setVisible(true) }
+        mainHandler.postDelayed({
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        restore()
+                        Thread {
+                            val b64 = try { encodeScreenshot(result) } catch (_: Exception) { null }
+                            mainHandler.post { callback(b64) }
+                        }.start()
+                    }
+                    override fun onFailure(errorCode: Int) { restore(); callback(null) }
+                })
+            } catch (_: Exception) { restore(); callback(null) }
+        }, 60)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun encodeScreenshot(result: AccessibilityService.ScreenshotResult): String? {
+        val buffer = result.hardwareBuffer
+        try {
+            val hw = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace) ?: return null
+            val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+            hw.recycle()
+            soft ?: return null
+            val scale = minOf(1f, SCREENSHOT_WIDTH.toFloat() / soft.width)
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(soft, (soft.width * scale).toInt(), (soft.height * scale).toInt(), true) else soft
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 60, out)
+            if (scaled !== soft) scaled.recycle()
+            soft.recycle()
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            buffer.close()
+        }
+    }
+
+    /** Taps a point given as 0..1000 of the screenshot width/height (vision answers). */
+    fun tapNormalized(x: Int, y: Int): Boolean {
+        if (isFinancialScreen() || x !in 0..1000 || y !in 0..1000) return false
+        val (w, h) = fullScreenSize()
+        val px = (x / 1000f * (w - 1)).coerceIn(0f, w - 1f)
+        val py = (y / 1000f * (h - 1)).coerceIn(0f, h - 1f)
+        return gesture(px, py, px, py, 80)
+    }
+
+    private fun fullScreenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            return b.width() to b.height()
+        }
+        val m = resources.displayMetrics
+        return m.widthPixels to m.heightPixels
     }
 }
