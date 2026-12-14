@@ -1,0 +1,50 @@
+// Run: node cloudflare/worker/test/agent.test.mjs
+import assert from "node:assert/strict";
+import { timingSafeEqual } from "node:crypto";
+// Cloudflare Workers provide crypto.subtle.timingSafeEqual; Node does not.
+if (!crypto.subtle.timingSafeEqual) crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const { default: worker,  validateAgentDecision, isRiskyLabel, agentStep } = await import("../worker.js");
+
+const ok = (d, screen = "") => validateAgentDecision(d, screen);
+const bad = (d, screen = "") => assert.throws(() => validateAgentDecision(d, screen));
+
+// basic actions
+assert.equal(ok({ speech_reply: "YouTube khol raha hoon", action: "youtube", params: { query: "lofi" }, done: true }).action, "youtube");
+assert.deepEqual(ok({ speech_reply: "x", action: "set_alarm", params: { hour: "6", minute: 30 }, done: true }).params, { hour: 6, minute: 30 });
+assert.equal(ok({ speech_reply: "x", action: "wait", params: { seconds: 99 } }).params.seconds, 10);
+assert.equal(ok({ speech_reply: "x", action: "torch", params: { state: "ON" } }).params.state, "on");
+assert.equal(ok({ speech_reply: "x", action: "none", params: {} }).done, true);
+// rejects
+bad({ speech_reply: "x", action: "shell", params: {} });
+bad({ speech_reply: "x", action: "open_url", params: { url: "http://example.com" } });
+bad({ speech_reply: "x", action: "open_url", params: { url: "https://onlinesbi.bank.in" } });
+bad({ speech_reply: "x", action: "launch_app", params: { app_name: "PhonePe" } });
+bad({ speech_reply: "x", action: "set_alarm", params: { hour: 25, minute: 0 } });
+bad({ speech_reply: "x", action: "call", params: {} });
+bad({ speech_reply: "x", action: "volume", params: { direction: "sideways" } });
+// confirmations
+const screen = '[0] text "Rahul"\n[3] button "Send"\n[4] input "Message"';
+assert.equal(ok({ speech_reply: "x", action: "click", params: { index: 3 } }, screen).requires_confirmation, true);
+assert.equal(ok({ speech_reply: "x", action: "click", params: { index: 4 } }, screen).requires_confirmation, false);
+assert.equal(ok({ speech_reply: "x", action: "call", params: { contact_name: "Papa" } }).requires_confirmation, true);
+assert.equal(ok({ speech_reply: "x", action: "click_text", params: { target_text: "Pay now" } }).requires_confirmation, true);
+assert.ok(isRiskyLabel("Delete chat") && !isRiskyLabel("Search"));
+
+// routing
+const env = { JARVIS_API_TOKEN: "t0k3n-test" };
+const call = (path, body, token = env.JARVIS_API_TOKEN) => worker.fetch(new Request("https://x" + path, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) }), env);
+assert.equal((await call("/v1/agent/step", { goal: "x" }, "wrong")).status, 401);
+assert.equal((await call("/v1/agent/step", { goal: "" })).status, 422);
+assert.equal((await call("/v1/task", { text: "x" })).status, 404);
+const h = await worker.fetch(new Request("https://x/health"), env);
+assert.equal((await h.json()).version, 3);
+
+// agent with a mocked provider
+const realFetch = globalThis.fetch;
+globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"speech_reply":"Send kar raha hoon","action":"click","params":{"index":3},"done":true}' } }] }), { status: 200 });
+const r = await agentStep({ goal: "Rahul ko hi bhejo", steps: [], screen }, { GROQ_API_KEY: "k" });
+assert.equal(r.action, "click"); assert.equal(r.requires_confirmation, true); assert.equal(r.provider, "groq");
+const limit = await agentStep({ goal: "x", steps: Array(20).fill({ action: "wait", ok: true }) }, { GROQ_API_KEY: "k" });
+assert.equal(limit.done, true);
+globalThis.fetch = realFetch;
+console.log("worker tests passed");
