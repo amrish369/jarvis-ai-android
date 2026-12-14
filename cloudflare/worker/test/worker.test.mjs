@@ -94,3 +94,25 @@ test("gemini key sent in header, not URL", async () => {
   const g = aiCalls.find(c => c.url.includes("generativelanguage"));
   assert.ok(g); assert.ok(!g.url.includes("secret-gem")); assert.equal(g.init.headers["x-goog-api-key"], "secret-gem");
 });
+test("research falls back to Gemini search grounding when DuckDuckGo is blocked", async () => {
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    url = String(url);
+    if (url.includes("duckduckgo")) return new Response("blocked", { status: 202 });
+    if (url.includes("generativelanguage")) {
+      const body = JSON.parse(init.body); assert.ok(body.tools?.[0]?.google_search); assert.ok(!url.includes("key="));
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "New Delhi" }] }, groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "example.org" } }] } }] }), { status: 200 });
+    }
+    return new Response("{}", { status: 500 });
+  };
+  try {
+    const r = await call("/v1/research", { body: { query: "India capital", language: "en-IN" }, token: ENV.JARVIS_API_TOKEN }, { ...ENV, GEMINI_API_KEY: "gk" });
+    assert.equal(r.status, 200); assert.equal(r.body.provider, "gemini-search"); assert.equal(r.body.sources.length, 1);
+    const r2 = await call("/v1/research", { body: { query: "India capital" }, token: ENV.JARVIS_API_TOKEN });
+    assert.equal(r2.status, 502); assert.equal(r2.body.stage, "search_unavailable");
+  } finally { globalThis.fetch = prev; }
+});
+test("extractLinks reads html and lite result links, drops finance hosts", () => {
+  const html = `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://a.com/x")}">A</a><a rel="nofollow" href="https://b.com/y" class='result-link'>B</a><a class="result__a" href="https://mybank.com">C</a>`;
+  assert.deepEqual(W.extractLinks(html).map(l => l.url), ["https://a.com/x", "https://b.com/y"]);
+});
