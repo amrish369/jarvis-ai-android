@@ -1,0 +1,43 @@
+name: Gateway smoke test
+# Calls a deployed (or preview) jarvis-ai-gateway with the real token and checks each route.
+# Runs when cloudflare/worker/smoke-target.txt changes, or by hand. Prints only status codes and action names.
+'on':
+  push:
+    branches: [upgrade/full-voice-os]
+    paths: [cloudflare/worker/smoke-target.txt, .github/workflows/gateway-smoke.yml]
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Gateway URL (defaults to smoke-target.txt)'
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test
+        env:
+          TOKEN: ${{ secrets.JARVIS_API_TOKEN }}
+          INPUT_URL: ${{ inputs.url }}
+        run: |
+          set -u
+          URL="${INPUT_URL:-$(cat cloudflare/worker/smoke-target.txt)}"
+          URL="${URL%/}"
+          echo "Target: $URL"
+          fail=0
+          check() { # name expected_status path body
+            code=$(curl -s -o /tmp/r.json -w '%{http_code}' -X POST "$URL$3" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$4" --max-time 40)
+            summary=$(python3 -c "import json;d=json.load(open('/tmp/r.json'));print({k:d.get(k) for k in ('action','provider','pages_read','detail') if k in d}, 'plan_steps=%s'%len(d['plan']) if 'plan' in d else '')" 2>/dev/null)
+            echo "$1: HTTP $code $summary"
+            [ "$code" = "$2" ] || fail=1
+          }
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/v1/command" -d '{"text":"hi"}' -H 'Content-Type: application/json'); echo "no token: HTTP $code"; [ "$code" = 401 ] || fail=1
+          check "command" 200 /v1/command '{"text":"YouTube kholo","language":"hi-IN"}'
+          check "plan" 200 /v1/plan '{"text":"Settings kholo aur Wi-Fi par jao","language":"hi-IN"}'
+          check "research" 200 /v1/research '{"query":"India capital city","language":"en-IN"}'
+          check "bad input" 422 /v1/command '{"text":""}'
+          exit $fail

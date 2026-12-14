@@ -40,8 +40,11 @@ jobs:
       - run: pip install -r backend/requirements-dev.txt
       - run: python -m compileall -q backend
       - run: pytest -q backend/tests --junitxml=backend-test-results.xml
-      - name: Worker handler syntax check
-        run: node --check cloudflare/worker/plan-handler.js
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cloudflare Worker tests
+        run: node --test cloudflare/worker/test/worker.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
