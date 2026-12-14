@@ -22,7 +22,7 @@ class TaskPlannerApi {
             .url(BuildConfig.API_BASE_URL.trimEnd('/') + "/v1/plan")
             .post(payload)
             .apply {
-                if (BuildConfig.API_TOKEN.isNotBlank()) header("Authorization", "Bearer " + BuildConfig.API_TOKEN)
+                com.amrish.jarvis.auth.AuthStore.bearer()?.let { header("Authorization", "Bearer $it") }
             }
             .build()
         client.newCall(request).enqueue(object : okhttp3.Callback {
@@ -30,6 +30,7 @@ class TaskPlannerApi {
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.use {
                     if (!it.isSuccessful) {
+                        if (it.code == 401) com.amrish.jarvis.auth.AuthStore.onUnauthorized()
                         callback(Result.failure(IllegalStateException("Planner HTTP ${it.code}")))
                         return
                     }
