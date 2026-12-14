@@ -33,6 +33,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.startForegroundService
 import org.json.JSONObject
+import com.amrish.jarvis.autopilot.AgentRunner
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
@@ -68,6 +69,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         else setStatus("Notification permission denied. Wake mode not started.")
     }
 
+    private var pendingAgentGoal: String? = null
+
+    /** Contacts + Call are asked once, the first time a task goes to the agent. Denying still runs the task. */
+    private val agentPermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        pendingAgentGoal?.let { pendingAgentGoal = null; AgentRunner.start(it, language) }
+    }
+
+    private val agentLog = ArrayDeque<String>()
+
     private val contactsPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -82,6 +94,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         window.navigationBarColor = Color.rgb(5, 11, 20)
         tts = TextToSpeech(this, this)
         buildUi()
+        AgentRunner.init(this)
+        attachAgentListener()
         appUpdater = AppUpdater(this)
         refreshAccessibilityStatus()
     }
@@ -523,6 +537,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun stopConversation() {
+        AgentRunner.stop()
         continuousMode = false
         restartPending = false
         speechRecognizer?.cancel()
@@ -739,11 +754,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         // Browser / search commands pehle handle karo
-        if (lower.contains("browser") || lower.contains("search") ||
-            lower.contains("google") || lower.contains("सर्च") ||
-            lower.contains("खोज") || lower.contains("vacancy") ||
-            lower.contains("government") || lower.contains("form fill") ||
-            lower.startsWith("open browser")) {
+        // Only plain search requests; anything mentioning an app or a task goes to the agent.
+        val mentionsTask = Regex("(?i)whatsapp|youtube|message|msg|call|alarm|timer|torch|sms|maps|bhej|chala|play|\\b(aur|and|then|phir)\\b").containsMatchIn(lower)
+        if (!mentionsTask && (lower.startsWith("search") || lower.startsWith("google") ||
+            lower.startsWith("open browser") || lower.startsWith("browser") ||
+            lower.startsWith("सर्च") || lower.startsWith("खोज") ||
+            lower.endsWith(" search karo") || lower.endsWith(" google karo"))) {
             val query = command
                 .replace(Regex("(?i)(open\\s+)?(browser\\s+)?(search\\s+)?"), "")
                 .replace(Regex("(?i)\\s*(google|browser|search)\\s*"), " ")
@@ -767,7 +783,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             else -> ""
         }
 
-        if (appName.isNotBlank()) {
+        // "open X and do Y" is a task for the agent, not a plain app launch.
+        val simpleApp = appName.isNotBlank() && appName.split(" ").size <= 3 &&
+            !Regex("(?i)\\b(and|aur|then|phir|par|pe|me|mein|ko|se)\\b").containsMatchIn(appName)
+        if (simpleApp) {
             if (appName.length > 80) {
                 reply("App name is too long.")
                 return true
@@ -787,29 +806,55 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun sendCommand(text: String) {
         if (handleLocalAutomation(text)) return
 
-        val directQuery = HybridRouter.simpleSearchQuery(text)
+        val isTask = Regex("(?i)whatsapp|youtube|message|msg|call|alarm|timer|torch|sms|maps|bhej|chala|play|lagao|band|on kar|off kar").containsMatchIn(text)
+        val directQuery = if (isTask) null else HybridRouter.simpleSearchQuery(text)
         if (directQuery != null) {
             openBrowserResearch(directQuery)
             return
         }
 
-        setStatus("CONNECTING TO CONTROL X AI…")
-        api.decide(text, language) { result ->
-            runOnUiThread {
-                result.onSuccess { decision ->
-                    transcript.text = "You: $text\n\nJarvis: ${decision.speechReply}"
-                    if (decision.action == "research_web") {
-                        runWebResearch(decision.params.optString("query", text))
-                    } else {
-                        dispatch(decision)
-                        speak(decision.speechReply)
-                    }
-                }.onFailure {
-                    setStatus("AI connection failed: ${it.message ?: "unknown error"}")
-                    speak("AI server se connection nahi ho paaya.")
-                }
+        startAgent(text)
+    }
+
+    /** Multi-step agent: reads the screen, does one action, waits, repeats until the task is done. */
+    private fun startAgent(goal: String) {
+        agentLog.clear()
+        val prefs = getSharedPreferences("control_x_agent", MODE_PRIVATE)
+        val missing = listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty() && !prefs.getBoolean("asked_agent_permissions", false)) {
+            prefs.edit().putBoolean("asked_agent_permissions", true).apply()
+            pendingAgentGoal = goal
+            agentPermissions.launch(missing.toTypedArray())
+            return
+        }
+        if (!JarvisAccessibilityService.isEnabled()) {
+            setStatus("Enable Control X in Accessibility for screen control")
+        }
+        AgentRunner.start(goal, language)
+    }
+
+    private fun attachAgentListener() {
+        AgentRunner.listener = object : AgentRunner.Listener {
+            override fun onStatus(text: String) = runOnUiThread { setStatus(text) }
+            override fun onLog(line: String) = runOnUiThread {
+                agentLog.addLast(line)
+                while (agentLog.size > 8) agentLog.removeFirst()
+                transcript.text = agentLog.joinToString("\n\n")
+            }
+            override fun onRunningChanged(running: Boolean) = runOnUiThread {
+                if (!running && continuousMode) resumeListeningAfterAgent()
             }
         }
+    }
+
+    /** Waits until the agent has finished talking, so the mic does not hear its own voice. */
+    private fun resumeListeningAfterAgent(attempt: Int = 0) {
+        if (!continuousMode || isFinishing || isDestroyed) return
+        if (AgentRunner.isSpeaking() && attempt < 75) {
+            window.decorView.postDelayed({ resumeListeningAfterAgent(attempt + 1) }, 400L)
+        } else scheduleNextListening(600L)
     }
 
     private fun dispatch(decision: JarvisAction) {
@@ -1035,6 +1080,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        AgentRunner.listener = null
         continuousMode = false
         restartPending = false
         speechRecognizer?.destroy()
