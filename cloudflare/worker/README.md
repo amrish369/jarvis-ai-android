@@ -1,14 +1,22 @@
-# Cloudflare Worker — additive planner route
+# Cloudflare Worker `jarvis-ai-gateway`
 
-`plan-handler.js` adds strict `/v1/plan` request handling for the AMRISH VOICE OS planner.
+`live-worker.snapshot.js` is a **read-only copy** of the Worker the APK talks to now, taken on 2026-12-14
+(last deployed 2026-12-02 via API upload). Secrets: `GROQ_API_KEY`, `GEMINI_API_KEY`, `JARVIS_API_TOKEN`
+(Worker secrets, not in the code). Nothing in this folder is deployed automatically.
 
-## Integration steps
-1. Retrieve and back up the current production Worker source.
-2. Preserve its existing `/v1/command`, authentication, CORS, logging and bindings.
-3. Import `handlePlanRequest` and route `POST /v1/plan` to it.
-4. Apply the same authentication and rate-limiting policy used by `/v1/command` before calling the handler.
-5. Ensure `GROQ_API_KEY` and optionally `GROQ_MODEL` are Worker secrets/vars, never source literals.
-6. Test invalid payloads, financial domains, oversized plans, provider errors and valid plans on a preview deployment.
-7. Promote only after the Android client and local FastAPI contract tests pass.
+## What the live Worker does
+- `GET /health` (public): says which providers are configured.
+- `POST /v1/command` and `POST /v1/research`: need `Authorization: Bearer <JARVIS_API_TOKEN>`.
+- Groq (`openai/gpt-oss-120b`, 7 s timeout) → Gemini (`gemini-2.5-flash`) fallback. Strict action validation, plus financial-host blocking on URLs.
 
-This file is not deployed. The current live Worker was not fetched or changed in this build session. Do not upload this as a replacement for the live script without merging it with the actual current Worker source. The handler assumes the existing Worker has already authenticated the request; the caller must enforce authentication and rate limits.
+## Gaps found (not changed yet)
+1. No `/v1/plan` or `/v1/task` routes, so the app's planner gets a 404 from the live gateway.
+2. One static token for every device and no pairing. The same token sits inside the APK.
+3. No rate limiting.
+4. `Access-Control-Allow-Origin: *`, which isn't needed because the app is not a browser.
+5. The Gemini key is sent in the URL query string.
+6. The token is compared with `!==`, which is not constant-time.
+7. No `compatibility_date` is set.
+
+`plan-handler.js` is a draft `/v1/plan` route to merge into this source. Change the live Worker only from this
+snapshot, test it on a preview deployment first, and get the owner's approval.

@@ -51,7 +51,8 @@ Never pretend to have data or apps you were not given.
 You are careful and act one step at a time.
 The user gives a high-level goal. You plan and execute one action at a time.
 
-Allowed actions: launch_app, open_dialer, click_text, type_text, tap_xy, global_action, open_url, none.
+Allowed actions: launch_app, open_dialer, call_contact, click_text, type_text, tap_xy, global_action, open_url, research_web, none.
+For current facts, news or prices use research_web with params.query. call_contact only opens the dialer for a named contact; never place calls silently.
 Allowed global_type: HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG.
 
 Screen summary format you will receive:
@@ -138,6 +139,9 @@ ACTION_PARAMS: dict[str, tuple[set, set]] = {
     "tap_xy": ({"x", "y"}, {"x", "y"}),
     "global_action": ({"global_type"}, {"global_type"}),
     "open_url": ({"url"}, {"url"}),
+    # Same actions the live Cloudflare Worker and the Android app already support.
+    "call_contact": ({"contact_name"}, {"contact_name"}),
+    "research_web": ({"query"}, {"query"}),
 }
 ALLOWED_ACTIONS = set(ACTION_PARAMS)
 FINANCE_HINTS = ("bank", "banking", "upi", "phonepe", "paytm", "gpay", "wallet", "trading", "broker",
@@ -194,6 +198,8 @@ def validate_action(action: Any, params: Any) -> dict:
         raise ValueError("Unsupported global action")
     if action == "open_url" and not _safe_https_url(params["url"]):
         raise ValueError("Unsafe URL")
+    if action in ("call_contact", "research_web") and len(next(iter(params.values())).strip()) < 2:
+        raise ValueError("Target is required")
     if action == "open_dialer" and "phone_number" in params and not re.fullmatch(r"[0-9+*#\- ]{0,20}", params["phone_number"]):
         raise ValueError("Invalid phone number")
     return params

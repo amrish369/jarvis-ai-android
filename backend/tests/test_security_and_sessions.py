@@ -220,3 +220,10 @@ def test_financial_targets_blocked():
         gateway.validate_decision({"speech_reply": "x", "action": "launch_app", "params": {"app_name": "PhonePe"}})
     with pytest.raises(ValueError):
         gateway.validate_decision({"speech_reply": "x", "action": "open_url", "params": {"url": "https://kite.zerodha.com"}})
+
+
+def test_worker_parity_actions():
+    assert gateway.validate_decision({"speech_reply": "x", "action": "research_web", "params": {"query": "IPL schedule"}})
+    assert gateway.validate_decision({"speech_reply": "x", "action": "call_contact", "params": {"contact_name": "Mummy"}})
+    with pytest.raises(ValueError):
+        gateway.validate_decision({"speech_reply": "x", "action": "research_web", "params": {"query": " "}})
