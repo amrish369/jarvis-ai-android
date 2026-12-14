@@ -106,3 +106,17 @@ The Android app filters a conservative set of financial app labels/package-name 
 - Android Accessibility cannot reliably control every screen or app. Secure surfaces, permission prompts, app-specific protections, and OS restrictions may prevent actions.
 
 Do not describe this build as full autonomous phone control until those components are implemented and tested on-device.
+
+
+## Backend security (v2)
+- Every `/v1/*` endpoint needs `Authorization: Bearer <token>`; requests without a valid token get 401. If no token is configured the server refuses everything (503).
+- Accepted tokens: the legacy `JARVIS_API_TOKEN`, or a **device token** from `POST /v1/auth/pair` (send `JARVIS_PAIRING_CODE` once). Device tokens are random, stored only as SHA-256 hashes, expire after 30 days, and can be revoked with `POST /v1/auth/revoke`.
+- 30 requests/minute per caller; 5 pairing attempts/hour per IP.
+- Task sessions and devices are stored in SQLite (`JARVIS_DB_PATH`), so they survive restarts. Idle sessions expire after 15 minutes. Finished sessions are deleted.
+- AI routing: `AI_PROVIDER_ORDER` (default `groq,gemini`), a 20 s timeout, one retry on timeouts and 5xx errors, then fallback to the next provider. A failed provider cools down for 60 s. Provider error details are logged on the server and never sent to the client.
+- No CORS headers, no `/docs`. Request bodies are never echoed back in errors.
+
+Run locally: `cd backend && pip install -r requirements-dev.txt && pytest -q tests && uvicorn app:app`.
+
+## CI / releases
+`.github/workflows/android-apk.yml` runs on every push and PR: backend tests → Android unit tests + lint → debug APK, plus a signed release APK when the signing secrets are set. A stable GitHub Release (used by the in-app updater) is published only from **Actions → Run workflow → release = true**, and only when every job passed.

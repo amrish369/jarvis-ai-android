@@ -1,31 +1,54 @@
-import json
-import os
-import uuid
-import re
+"""Jarvis / AMRISH AI command gateway (FastAPI).
+
+Every /v1 endpoint except /v1/auth/pair requires a bearer token (see security.py).
+Sessions and paired devices live in SQLite (store.py), so they survive restarts.
+"""
 import html as html_lib
-from typing import Literal, Any, Dict, Optional
-from datetime import datetime, timedelta
+import json
+import logging
+import re
+import uuid
+from typing import Any, Literal, Optional
 from urllib.parse import quote_plus, urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, ConfigDict
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+from providers import ProviderError, Router
+from security import Auth
+from store import Store
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
-GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("jarvis")
 
-app = FastAPI(title="Jarvis AI Command Gateway", version="1.3.0")
+MAX_STEPS = 8
 
-sessions: Dict[str, Dict] = {}
-SESSION_TTL = timedelta(minutes=15)
+app = FastAPI(title="Jarvis AI Command Gateway", version="2.0.0", docs_url=None, redoc_url=None, openapi_url=None)
+# No CORS middleware on purpose: the only client is the Android app, never a browser page.
+
+store = Store()
+auth = Auth(store)
+router = Router()
+require_auth = auth.require
+
+
+@app.exception_handler(RequestValidationError)
+async def _bad_request(_req: Request, _exc: RequestValidationError):
+    # Do not echo the submitted body back.
+    return JSONResponse(status_code=422, content={"detail": "Invalid request body."})
+
 
 SYSTEM_PROMPT = """
-You are Jarvis AI, a careful multi-step Android voice assistant.
+You are AMRISH AI (Ultron Voice OS), the owner's personal Android assistant.
+Personality: confident, calm, precise, slightly witty; never robotic. Reply in the user's language
+(Hindi, Hinglish or English). Address the owner respectfully. Say what you are about to do before
+important actions. If something failed, say so plainly - never claim success you have not seen.
+Ask a question only when essential information is missing (e.g. WhatsApp recipient or message text).
+Never pretend to have data or apps you were not given.
+You are careful and act one step at a time.
 The user gives a high-level goal. You plan and execute one action at a time.
 
 Allowed actions: launch_app, open_dialer, click_text, type_text, tap_xy, global_action, open_url, none.
@@ -70,16 +93,25 @@ Rules:
 - Maximum 8 steps per task.
 """
 
+PLAN_PROMPT = SYSTEM_PROMPT + """
+PLAN MODE: instead of one action, return the whole plan as
+{"speech_reply": "...", "plan": [{"action": "...", "params": {...}, "requires_confirmation": true|false}]}
+with 1 to 8 steps. click_text, type_text and tap_xy steps must have requires_confirmation=true.
+"""
+
+
 class TaskStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=1500)
     language: Literal["hi-IN", "en-IN"] = "hi-IN"
 
+
 class FeedbackRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     success: bool
-    error: Optional[str] = None
+    error: Optional[str] = Field(None, max_length=500)
     screen_summary: Optional[str] = Field(None, max_length=2000)
+
 
 class ResearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -87,196 +119,241 @@ class ResearchRequest(BaseModel):
     language: Literal["hi-IN", "en-IN"] = "hi-IN"
     history: list[dict[str, str]] = Field(default_factory=list, max_length=8)
 
-ALLOWED_ACTIONS = {"launch_app", "open_dialer", "click_text", "type_text", "tap_xy", "global_action", "open_url", "none"}
+
+class PairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pairing_code: str = Field(min_length=1, max_length=200)
+    device_name: str = Field("Android", min_length=1, max_length=60)
+
+
+# ── action validation ──────────────────────────────────────
 ALLOWED_GLOBAL = {"HOME", "BACK", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "POWER_DIALOG"}
+# action -> (allowed params, required params)
+ACTION_PARAMS: dict[str, tuple[set, set]] = {
+    "none": (set(), set()),
+    "launch_app": ({"app_name", "package"}, set()),
+    "open_dialer": ({"phone_number"}, set()),
+    "click_text": ({"target_text"}, {"target_text"}),
+    "type_text": ({"input_text"}, {"input_text"}),
+    "tap_xy": ({"x", "y"}, {"x", "y"}),
+    "global_action": ({"global_type"}, {"global_type"}),
+    "open_url": ({"url"}, {"url"}),
+}
+ALLOWED_ACTIONS = set(ACTION_PARAMS)
+FINANCE_HINTS = ("bank", "banking", "upi", "phonepe", "paytm", "gpay", "wallet", "trading", "broker",
+                 "investment", "demat", "stock", "zerodha", "groww", "upstox", "angelone", "bhim", "mobikwik")
+
+
+def _is_financial(text: str) -> bool:
+    t = text.lower()
+    return any(h in t for h in FINANCE_HINTS)
+
 
 def _safe_https_url(raw: Any) -> bool:
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or len(raw) > 2000:
         return False
     try:
         parsed = urlparse(raw)
-        host = (parsed.hostname or "").lower().rstrip(".")
-        blocked = ("bank", "banking", "upi", "phonepe", "paytm", "gpay", "wallet", "trading", "broker", "investment", "demat", "stock")
-        return (
-            parsed.scheme == "https"
-            and bool(host)
-            and not any(x in host for x in blocked)
-            and parsed.username is None
-            and parsed.password is None
-        )
-    except Exception:
+    except ValueError:
         return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return (
+        parsed.scheme == "https"
+        and bool(host)
+        and not _is_financial(host)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def validate_action(action: Any, params: Any) -> dict:
+    if action not in ALLOWED_ACTIONS:
+        raise ValueError("Unsupported action")
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object")
+    allowed, required = ACTION_PARAMS[action]
+    if set(params) - allowed:
+        raise ValueError("Unexpected action parameters")
+    if required - set(params):
+        raise ValueError("Missing action parameters")
+    for key, value in params.items():
+        if key in ("x", "y"):
+            if type(value) is not int or not 0 <= value <= 10000:
+                raise ValueError("Invalid coordinates")
+        elif not isinstance(value, str) or len(value) > 4000:
+            raise ValueError("Parameters must be strings")
+    if action == "launch_app":
+        target = (params.get("app_name", "") + " " + params.get("package", "")).strip()
+        if not target:
+            raise ValueError("App target is required")
+        if _is_financial(target):
+            raise ValueError("Financial apps are blocked")
+    if action == "click_text" and not params["target_text"].strip():
+        raise ValueError("Target text is required")
+    if action == "global_action" and params["global_type"] not in ALLOWED_GLOBAL:
+        raise ValueError("Unsupported global action")
+    if action == "open_url" and not _safe_https_url(params["url"]):
+        raise ValueError("Unsafe URL")
+    if action == "open_dialer" and "phone_number" in params and not re.fullmatch(r"[0-9+*#\- ]{0,20}", params["phone_number"]):
+        raise ValueError("Invalid phone number")
+    return params
+
 
 def validate_decision(data: Any) -> dict:
     if not isinstance(data, dict):
         raise ValueError("Response must be an object")
     required = {"speech_reply", "action", "params"}
-    if not required.issubset(set(data.keys())):
+    if not required.issubset(data):
         raise ValueError("Missing required keys")
-    if set(data.keys()) - required - {"done", "reason", "session_id", "status"}:
+    if set(data) - required - {"done", "reason", "session_id", "status"}:
         raise ValueError("Unexpected response keys")
-    if data["action"] not in ALLOWED_ACTIONS:
-        raise ValueError("Unsupported action")
     if not isinstance(data["speech_reply"], str) or len(data["speech_reply"]) > 500:
         raise ValueError("Invalid speech_reply")
-    params = data.get("params", {})
-    if not isinstance(params, dict):
-        raise ValueError("params must be an object")
-    if data["action"] == "global_action" and params.get("global_type") not in ALLOWED_GLOBAL:
-        raise ValueError("Unsupported global action")
-    if data["action"] == "tap_xy":
-        x, y = params.get("x"), params.get("y")
-        if not isinstance(x, int) or not isinstance(y, int) or not (0 <= x <= 10000 and 0 <= y <= 10000):
-            raise ValueError("Invalid coordinates")
-    if data["action"] == "open_url" and not _safe_https_url(params.get("url")):
-        raise ValueError("Unsafe URL")
-    if data["action"] == "launch_app" and not (params.get("app_name", "").strip() or params.get("package", "").strip()):
-        raise ValueError("App target is required")
-    if data["action"] == "click_text" and not params.get("target_text", "").strip():
-        raise ValueError("Target text is required")
+    params = validate_action(data["action"], data.get("params", {}))
+    done = data.get("done", True)
+    if not isinstance(done, bool):
+        raise ValueError("done must be boolean")
     return {
         "speech_reply": data["speech_reply"],
         "action": data["action"],
         "params": params,
-        "done": data.get("done", True),
-        "reason": data.get("reason", "")
+        "done": done,
+        "reason": str(data.get("reason", ""))[:300],
     }
+
 
 def validate_plan(data: Any) -> dict:
     if not isinstance(data, dict) or "speech_reply" not in data or "plan" not in data:
         raise ValueError("Invalid plan envelope")
-    speech = data["speech_reply"]
-    steps = data["plan"]
+    speech, steps = data["speech_reply"], data["plan"]
     if not isinstance(speech, str) or len(speech) > 500:
         raise ValueError("Invalid speech_reply")
-    if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
+    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
         raise ValueError("Plan must contain 1 to 8 steps")
     validated = []
     for step in steps:
-        if not isinstance(step, dict):
+        if not isinstance(step, dict) or set(step) - {"action", "params", "requires_confirmation"}:
             raise ValueError("Invalid plan step")
-        action = step.get("action")
-        params = step.get("params", {})
+        action, params = step.get("action"), step.get("params", {})
         confirm = step.get("requires_confirmation", False)
-        if action not in ALLOWED_ACTIONS:
-            raise ValueError("Unsupported plan action")
+        if not isinstance(confirm, bool):
+            raise ValueError("requires_confirmation must be boolean")
+        validate_action(action, params)
         if action in {"click_text", "type_text", "tap_xy"} and not confirm:
             raise ValueError("This action requires confirmation")
-        validate_decision({"speech_reply": speech, "action": action, "params": params})
         validated.append({"action": action, "params": params, "requires_confirmation": confirm})
     return {"speech_reply": speech, "plan": validated}
 
-def cleanup_sessions():
-    now = datetime.utcnow()
-    expired = [sid for sid, s in sessions.items() if now - s["created"] > SESSION_TTL]
-    for sid in expired:
-        sessions.pop(sid, None)
 
-async def call_gemini(messages: list) -> dict:
-    if not GEMINI_API_KEY:
-        raise ValueError("GEMINI_API_KEY not set")
-    contents = []
-    for msg in messages:
-        role = "user" if msg["role"] == "user" else "model"
-        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-    payload = {
-        "contents": contents,
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 400, "responseMimeType": "application/json"}
-    }
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(f"{GEMINI_URL}?key={GEMINI_API_KEY}", json=payload)
-        response.raise_for_status()
-        data = response.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        return validate_decision(json.loads(text))
+def validate_answer(data: Any) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("Response must be an object")
+    answer = data.get("answer") or data.get("speech_reply")
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("Missing answer")
+    return {"answer": answer[:7000]}
 
-async def call_groq(messages: list) -> dict:
-    if not GROQ_API_KEY:
-        raise ValueError("GROQ_API_KEY not set")
-    payload = {
-        "model": GROQ_MODEL,
-        "temperature": 0.1,
-        "max_tokens": 400,
-        "response_format": {"type": "json_object"},
-        "messages": messages
-    }
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(GROQ_URL, headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, json=payload)
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
-        return validate_decision(json.loads(content))
 
-async def call_llm(messages: list) -> dict:
-    if GEMINI_API_KEY:
-        try:
-            return await call_gemini(messages)
-        except Exception:
-            pass
-    if GROQ_API_KEY:
-        return await call_groq(messages)
-    raise HTTPException(status_code=503, detail="No AI provider configured")
+async def ask_ai(messages: list, validate, max_tokens: int = 500) -> dict:
+    try:
+        return await router.json_call(messages, validate, max_tokens)
+    except ProviderError as e:
+        log.error("AI providers failed: %s", e)
+        raise HTTPException(status_code=502, detail="AI providers are unavailable right now. Please try again.")
 
+
+# ── endpoints ──────────────────────────────────────────────
 @app.get("/health")
 async def health():
-    cleanup_sessions()
-    provider = "gemini" if GEMINI_API_KEY else ("groq" if GROQ_API_KEY else "none")
-    return {"status": "ok", "provider": provider, "active_sessions": len(sessions)}
+    # Public, but reveals no secrets: only whether providers are configured/healthy.
+    store.cleanup()
+    return {
+        "status": "ok",
+        "auth_configured": auth.configured(),
+        "providers": {n: {k: v for k, v in s.items() if k != "last_error"} for n, s in router.health().items()},
+    }
+
+
+@app.get("/v1/health")
+async def health_detail(_caller: str = Depends(require_auth)):
+    return {"status": "ok", "providers": router.health(), "active_sessions": store.count_sessions()}
+
+
+@app.post("/v1/auth/pair")
+async def pair(req: PairRequest, request: Request):
+    ip = request.client.host if request.client else "unknown"
+    return auth.pair(req.pairing_code, req.device_name, ip)
+
+
+@app.post("/v1/auth/revoke")
+async def revoke(caller: str = Depends(require_auth)):
+    if not caller.startswith("device:"):
+        raise HTTPException(status_code=400, detail="Only device tokens can be revoked.")
+    store.revoke_device(caller.split(":", 1)[1])
+    return {"revoked": True}
+
 
 @app.post("/v1/task")
-async def start_task(req: TaskStartRequest):
-    cleanup_sessions()
-    session_id = str(uuid.uuid4())
+async def start_task(req: TaskStartRequest, caller: str = Depends(require_auth)):
+    store.cleanup()
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Language: {req.language}\nGoal: {req.text}"}
+        {"role": "user", "content": f"Language: {req.language}\nGoal: {req.text}"},
     ]
-    try:
-        decision = await call_llm(messages)
-        sessions[session_id] = {
-            "messages": messages + [{"role": "assistant", "content": json.dumps(decision)}],
-            "created": datetime.utcnow(),
-            "steps": 1,
-            "goal": req.text,
-            "language": req.language
-        }
-        return {"session_id": session_id, "status": "in_progress" if not decision["done"] else "completed", **decision}
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to start task: {str(e)[:180]}")
+    decision = await ask_ai(messages, validate_decision)
+    session_id = str(uuid.uuid4())
+    store.create_session(session_id, caller, req.text, req.language,
+                         messages + [{"role": "assistant", "content": json.dumps(decision)}])
+    return {"session_id": session_id, "status": "completed" if decision["done"] else "in_progress", **decision}
+
 
 @app.post("/v1/task/{session_id}/feedback")
-async def task_feedback(session_id: str, req: FeedbackRequest):
-    cleanup_sessions()
-    session = sessions.get(session_id)
+async def task_feedback(session_id: str, req: FeedbackRequest, caller: str = Depends(require_auth)):
+    session = store.get_session(session_id, caller)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found or expired")
-    if session["steps"] >= 8:
-        return {"session_id": session_id, "status": "failed", "speech_reply": "Too many steps.", "action": "none", "params": {}, "done": True}
-    feedback_text = f"Previous action success: {req.success}"
+    if session["steps"] >= MAX_STEPS:
+        store.delete_session(session_id, caller)
+        return {"session_id": session_id, "status": "failed", "speech_reply": "Too many steps. I stopped the task.",
+                "action": "none", "params": {}, "done": True}
+    feedback = f"Previous action success: {req.success}"
     if req.error:
-        feedback_text += f". Error: {req.error}"
+        feedback += f". Error: {req.error}"
     if req.screen_summary:
-        feedback_text += f". Screen summary: {req.screen_summary[:800]}"
-    session["messages"].append({"role": "user", "content": feedback_text})
-    session["steps"] += 1
-    try:
-        decision = await call_llm(session["messages"])
-        session["messages"].append({"role": "assistant", "content": json.dumps(decision)})
-        status = "completed" if decision["done"] else "in_progress"
-        return {"session_id": session_id, "status": status, **decision}
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Feedback failed: {str(e)[:180]}")
+        feedback += f". Screen summary: {req.screen_summary[:1500]}"
+    messages = session["messages"] + [{"role": "user", "content": feedback}]
+    decision = await ask_ai(messages, validate_decision)
+    messages.append({"role": "assistant", "content": json.dumps(decision)})
+    store.save_session(session_id, messages, session["steps"] + 1)
+    if decision["done"]:
+        store.delete_session(session_id, caller)
+    return {"session_id": session_id, "status": "completed" if decision["done"] else "in_progress", **decision}
+
+
+@app.delete("/v1/task/{session_id}")
+async def cancel_task(session_id: str, caller: str = Depends(require_auth)):
+    return {"cancelled": store.delete_session(session_id, caller)}
+
+
+@app.post("/v1/plan")
+async def plan(req: TaskStartRequest, _caller: str = Depends(require_auth)):
+    return await ask_ai(
+        [{"role": "system", "content": PLAN_PROMPT},
+         {"role": "user", "content": f"Language: {req.language}\nGoal: {req.text}"}],
+        validate_plan, max_tokens=900,
+    )
+
 
 @app.post("/v1/command")
-async def command(req: TaskStartRequest):
-    try:
-        decision = await call_llm([
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"Language: {req.language}\nRequest: {req.text}"}
-        ])
-        decision["done"] = True
-        return decision
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"AI error: {str(e)[:180]}")
+async def command(req: TaskStartRequest, _caller: str = Depends(require_auth)):
+    decision = await ask_ai(
+        [{"role": "system", "content": SYSTEM_PROMPT},
+         {"role": "user", "content": f"Language: {req.language}\nRequest: {req.text}"}],
+        validate_decision,
+    )
+    decision["done"] = True
+    return decision
+
 
 def _clean_page(raw: str) -> str:
     raw = re.sub(r"(?is)<(script|style|noscript|svg|nav|footer|header|form).*?>.*?</\1>", " ", raw)
@@ -302,52 +379,41 @@ def _extract_ddg_results(page: str) -> list:
             break
     return results
 
+
 @app.post("/v1/research")
-async def research(req: ResearchRequest):
-    if not (GROQ_API_KEY or GEMINI_API_KEY):
-        raise HTTPException(status_code=503, detail="AI gateway is not configured")
+async def research(req: ResearchRequest, _caller: str = Depends(require_auth)):
     query = req.query.strip()
     search_url = "https://html.duckduckgo.com/html/?q=" + quote_plus(query)
+    pages = []
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), follow_redirects=True,
+                                     headers={"User-Agent": "Mozilla/5.0"}) as client:
             search_response = await client.get(search_url)
             search_response.raise_for_status()
-            results = _extract_ddg_results(search_response.text)
-            if not results:
-                raise HTTPException(status_code=502, detail="No search results")
-            pages = []
-            for item in results[:4]:
+            for item in _extract_ddg_results(search_response.text)[:4]:
+                if not _safe_https_url(item["url"]):
+                    continue
                 try:
-                    parsed = urlparse(item["url"])
-                    if parsed.scheme != "https" or not parsed.hostname:
-                        continue
-                    host = parsed.hostname.lower()
-                    if any(x in host for x in ("bank", "upi", "phonepe", "paytm", "trading")):
-                        continue
                     response = await client.get(item["url"])
                     response.raise_for_status()
                     text = _clean_page(response.text)
                     if len(text) > 250:
                         pages.append({"title": item["title"], "url": str(response.url), "content": text[:6500]})
-                except Exception:
+                except httpx.HTTPError:
                     continue
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Search failed: {str(exc)[:160]}")
+    except httpx.HTTPError as exc:
+        log.warning("research search failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Web search failed.")
     if not pages:
-        raise HTTPException(status_code=502, detail="Could not read pages")
-    source_block = "\n\n".join(f"SOURCE {i+1}\nTITLE: {p['title']}\nURL: {p['url']}\nCONTENT:\n{p['content']}" for i, p in enumerate(pages))
-    messages = [
-        {"role": "system", "content": "You are a web research assistant. Answer using only the supplied sources. Cite as [1], [2]."},
-        {"role": "user", "content": f"Language: {req.language}\nQuestion: {query}\n\nSOURCES:\n{source_block}"}
-    ]
-    try:
-        decision = await call_llm(messages)
-        return {
-            "answer": decision.get("speech_reply", "Research complete")[:7000],
-            "sources": [{"title": p["title"], "url": p["url"]} for p in pages],
-            "pages_read": len(pages)
-        }
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Research failed: {str(e)[:160]}")
+        raise HTTPException(status_code=502, detail="Could not read any result pages.")
+    sources = "\n\n".join(
+        f"SOURCE {i + 1}\nTITLE: {p['title']}\nURL: {p['url']}\nCONTENT:\n{p['content']}" for i, p in enumerate(pages)
+    )
+    result = await ask_ai(
+        [{"role": "system", "content": 'You are a web research assistant. Answer using only the supplied sources. '
+                                       'Cite as [1], [2]. Return JSON: {"answer": "..."}'},
+         {"role": "user", "content": f"Language: {req.language}\nQuestion: {query}\n\nSOURCES:\n{sources}"}],
+        validate_answer, max_tokens=900,
+    )
+    return {"answer": result["answer"], "sources": [{"title": p["title"], "url": p["url"]} for p in pages],
+            "pages_read": len(pages)}

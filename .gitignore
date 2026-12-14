@@ -1,9 +1,35 @@
+# Python
 **/__pycache__/
 **/*.py[cod]
 .pytest_cache/
+.venv/
+venv/
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Android / Gradle
 .gradle/
 **/build/
 local.properties
+captures/
+*.apk
+*.aab
+.idea/
+*.iml
+
+# Secrets — never commit
 .env
+.env.*
+!config/.env.example
 *.jks
 *.keystore
+*.p12
+google-services.json
+
+# Editor / OS
+.DS_Store
+*.swp
+*.before_*
+*.bak
