@@ -2,30 +2,42 @@ package com.amrish.jarvis
 
 import org.json.JSONObject
 
+/** One next step decided by the AI agent (/v1/agent/step). */
 data class JarvisAction(
     val speechReply: String,
     val action: String,
     val params: JSONObject,
-    val done: Boolean = true,
-    val sessionId: String? = null,
-    val status: String? = null
+    val done: Boolean,
+    val requiresConfirmation: Boolean
 ) {
     companion object {
-        private val allowedActions = setOf(
-            "launch_app", "open_dialer", "click_text", "type_text", "tap_xy", "global_action", "none"
+        val allowedActions = setOf(
+            "launch_app", "open_url", "web_search", "youtube", "maps", "research_web",
+            "set_alarm", "set_timer", "open_dialer", "call", "compose_sms", "whatsapp",
+            "click", "click_text", "long_press", "type_text", "scroll", "global_action",
+            "wait", "torch", "volume", "open_settings", "media", "none"
         )
+
+        private val riskyWords = listOf(
+            "send", "bhej", "pay", "buy", "order", "purchase", "checkout", "delete", "remove",
+            "uninstall", "install", "post", "publish", "submit", "confirm", "transfer", "book",
+            "subscribe", "share", "reply", "call", "logout", "log out", "sign out", "reset", "erase"
+        )
+
+        fun isRiskyLabel(label: String): Boolean {
+            val l = label.lowercase()
+            return riskyWords.any { l.contains(it) }
+        }
+
         fun parse(json: JSONObject): JarvisAction {
-            val speech = json.optString("speech_reply").take(500)
             val action = json.optString("action", "none")
-            require(action in allowedActions) { "Unsupported action" }
-            val params = json.optJSONObject("params") ?: JSONObject()
+            require(action in allowedActions) { "Unsupported action: $action" }
             return JarvisAction(
-                speechReply = speech.ifBlank { "I couldn't understand that command." },
+                speechReply = json.optString("speech_reply").take(400),
                 action = action,
-                params = params,
-                done = json.optBoolean("done", true),
-                sessionId = json.optString("session_id").takeIf { it.isNotBlank() },
-                status = json.optString("status").takeIf { it.isNotBlank() }
+                params = json.optJSONObject("params") ?: JSONObject(),
+                done = json.optBoolean("done", action == "none") || action == "none",
+                requiresConfirmation = json.optBoolean("requires_confirmation", false)
             )
         }
     }
