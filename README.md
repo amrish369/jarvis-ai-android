@@ -9,7 +9,6 @@ This repository is a Kotlin Android companion for the AMRISH VOICE OS architectu
 - Android TextToSpeech feedback
 - Accessibility service for user-authorized UI interaction, gestures and global actions
 - Groq JSON action planner behind a small FastAPI gateway (API key stays on the server)
-- **Multi-step agent loop** (plan → execute → feedback → next action)
 - GitHub Actions workflow to compile a debug APK
 
 ## Security and platform boundaries
@@ -19,24 +18,6 @@ This repository is a Kotlin Android companion for the AMRISH VOICE OS architectu
 - Accessibility actions can fail when an app blocks accessibility, uses custom surfaces, is locked, or changes its UI.
 - The AI output is schema-validated and actions are restricted to an allowlist. Do not expose the backend publicly without HTTPS, authentication, rate limits and abuse monitoring.
 - Do not put `GROQ_API_KEY` in the APK, source control, or `local.properties`.
-
-## Multi-step phone agent (v1.2)
-The live server is the Cloudflare Worker in `worker/worker.js` (deployed as `jarvis-ai-gateway`).
-`backend/app.py` is the older FastAPI prototype and is not used by the app.
-
-1. You speak a goal ("YouTube par lofi chalao", "Rahul ko WhatsApp par hi bhejo").
-2. The app sends the goal, the steps done so far and the current screen (numbered elements) to `POST /v1/agent/step`.
-3. The worker returns ONE next action; the app runs it, waits for the screen to load, reads it again and repeats.
-4. Stops when the goal is done, you press STOP (in the app or the floating button over other apps), or after 20 steps.
-
-Actions: launch_app, open_url, web_search, youtube, maps, research_web, set_alarm, set_timer, open_dialer, call,
-compose_sms, whatsapp, click (by element number), click_text, long_press, type_text, scroll, global_action, wait,
-torch, volume, media, open_settings, none.
-
-Safety: anything that sends, calls, pays, buys, deletes, posts or books shows an **Allow / Cancel** box on screen first
-(checked on the server and again on the phone). Banking/UPI/wallet/trading apps and finance sites stay blocked.
-
-Worker tests: `node worker/worker.test.mjs` (also run in GitHub Actions).
 
 ## Project structure
 ```text
@@ -52,18 +33,90 @@ AMRISH_VOICE_OS/
 │           │   ├── MainActivity.kt
 │           │   ├── JarvisAccessibilityService.kt
 │           │   ├── JarvisApi.kt
-│           │   ├── JarvisAction.kt
-│           │   ├── AgentRunner.kt
-│           │   ├── ActionExecutor.kt
-│           │   ├── ContactResolver.kt
-│           │   └── AppCatalog.kt
+│           │   └── JarvisAction.kt
 │           └── res/xml/accessibility_service_config.xml
-├── worker/                  # live Cloudflare Worker (jarvis-ai-gateway)
-│   ├── worker.js
-│   └── worker.test.mjs
-├── backend/                 # legacy FastAPI prototype
+├── backend/
 │   ├── app.py
 │   └── requirements.txt
 ├── .github/workflows/build.yml
 ├── config/.env.example
 └── tests/test_action_validation.py
+```
+
+## Build Android app
+Requires JDK 17 and Android SDK platform 34.
+
+```bash
+cd android
+gradle :app:assembleDebug
+```
+
+APK output:
+`android/app/build/outputs/apk/debug/app-debug.apk`
+
+For a physical phone, configure the backend URL in `android/gradle.properties` or pass:
+```bash
+gradle :app:assembleDebug -PAPI_BASE_URL=https://YOUR_HTTPS_BACKEND/
+```
+The URL must end with `/`. For emulator-only local testing, the default is `http://10.0.2.2:8000/`.
+
+## Run the backend
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
+pip install -r requirements.txt
+export GROQ_API_KEY="your-secret-key"
+uvicorn app:app --host 0.0.0.0 --port 8000
+```
+Use HTTPS in production. Configure the Android build with the reachable HTTPS URL. Never commit `.env`.
+
+## First launch
+1. Install the APK.
+2. Grant microphone permission.
+3. Open Android Settings → Accessibility → Downloaded apps/Installed apps → Jarvis AI → enable.
+4. Configure and run the backend.
+5. Select Hindi or English and tap the reactor to speak.
+
+## Supported actions
+- `launch_app`: launches an installed app using a package name or supported common app alias.
+- `open_url`: opens a validated HTTPS website in the browser.
+- `click_text`: clicks a visible accessibility node by text.
+- `type_text`: enters text into the currently focused editable field.
+- `tap_xy`: dispatches a tap gesture to screen coordinates.
+- `global_action`: HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG.
+- `none`: speech-only response.
+
+The app intentionally does not auto-grant permissions, bypass lock screens, or execute arbitrary shell commands.
+
+
+## Upgrade included in this source package
+
+This revision adds runtime app discovery and name-based app launching through Android's launcher activities. The AI may return an installed app's visible name (`app_name`) instead of requiring a hard-coded package alias. It also adds an `open_dialer` action using `Intent.ACTION_DIAL`; this only opens the dialer and does not place a call.
+
+### Financial-app restrictions
+
+The Android app filters a conservative set of financial app labels/package-name patterns and known package IDs before app discovery or launch. This is defense in depth, **not a complete global guarantee**: Android does not provide a universal financial-app classification API, package names vary by region/version, and a user can install an app whose identity is not recognizable. Review and extend `AppCatalog.kt` for the exact apps on the target device. No payment, banking, wallet, or UPI workflow is implemented.
+
+### Current limitations (not yet implemented)
+
+- The `Hey` wake-word engine and always-on microphone foreground service are not included in this revision. The existing app still uses the user-initiated Android `SpeechRecognizer` flow.
+- Autonomous multi-step planning, persistent task state, and end-to-end task verification are not yet implemented; the backend still returns one action per request.
+- Android Accessibility cannot reliably control every screen or app. Secure surfaces, permission prompts, app-specific protections, and OS restrictions may prevent actions.
+
+Do not describe this build as full autonomous phone control until those components are implemented and tested on-device.
+
+
+## Backend security (v2)
+- Every `/v1/*` endpoint needs `Authorization: Bearer <token>`; requests without a valid token get 401. If no token is configured the server refuses everything (503).
+- Accepted tokens: the legacy `JARVIS_API_TOKEN`, or a **device token** from `POST /v1/auth/pair` (send `JARVIS_PAIRING_CODE` once). Device tokens are random, stored only as SHA-256 hashes, expire after 30 days, and can be revoked with `POST /v1/auth/revoke`.
+- 30 requests/minute per caller; 5 pairing attempts/hour per IP.
+- Task sessions and devices are stored in SQLite (`JARVIS_DB_PATH`), so they survive restarts. Idle sessions expire after 15 minutes. Finished sessions are deleted.
+- AI routing: `AI_PROVIDER_ORDER` (default `groq,gemini`), a 20 s timeout, one retry on timeouts and 5xx errors, then fallback to the next provider. A failed provider cools down for 60 s. Provider error details are logged on the server and never sent to the client.
+- No CORS headers, no `/docs`. Request bodies are never echoed back in errors.
+
+Run locally: `cd backend && pip install -r requirements-dev.txt && pytest -q tests && uvicorn app:app`.
+
+## CI / releases
+`.github/workflows/android-apk.yml` runs on every push and PR: backend tests → Android unit tests + lint → debug APK, plus a signed release APK when the signing secrets are set. A stable GitHub Release (used by the in-app updater) is published only from **Actions → Run workflow → release = true**, and only when every job passed.

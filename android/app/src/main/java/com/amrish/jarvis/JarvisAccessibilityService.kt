@@ -2,6 +2,7 @@ package com.amrish.jarvis
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -16,11 +17,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.amrish.jarvis.security.ActionPolicy
 import java.util.Locale
 
 /**
  * User-enabled accessibility service: reads the screen as numbered elements, performs taps,
- * typing, scrolling and global actions, and shows Jarvis overlays (Stop button, confirmations)
+ * typing, scrolling and global actions, and shows Control X overlays (Stop button, confirmations)
  * on top of other apps without needing the "draw over apps" permission.
  */
 class JarvisAccessibilityService : AccessibilityService() {
@@ -42,7 +44,11 @@ class JarvisAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    @Volatile private var lastEventPackage: String? = null
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event?.packageName?.toString()?.let { lastEventPackage = it }
+    }
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
@@ -52,7 +58,11 @@ class JarvisAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun foregroundPackage(): String = rootInActiveWindow?.packageName?.toString().orEmpty()
+    fun foregroundPackage(): String =
+        rootInActiveWindow?.packageName?.toString() ?: lastEventPackage.orEmpty()
+
+    /** Banking, UPI and trading apps are never read or touched. */
+    private fun isFinancialScreen(): Boolean = ActionPolicy.isFinancialPackage(foregroundPackage())
 
     // ── screen reading ──
 
@@ -60,6 +70,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun describeScreen(): String {
         lastNodes.clear()
         val root = rootInActiveWindow ?: return "No active window"
+        if (isFinancialScreen()) return "Financial app is open. Control X does not read or control banking, UPI or trading apps."
         val lines = mutableListOf<String>()
         walk(root, lines, 0)
         if (lines.isEmpty()) return "Screen has no readable elements (app may block accessibility or is loading)"
@@ -105,6 +116,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     // ── actions ──
 
     fun clickIndex(index: Int): Boolean {
+        if (isFinancialScreen()) return false
         val node = nodeAt(index) ?: return false
         val target = clickableAncestor(node)
         if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
@@ -112,6 +124,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun longPressIndex(index: Int): Boolean {
+        if (isFinancialScreen()) return false
         val node = nodeAt(index) ?: return false
         var n: AccessibilityNodeInfo? = node
         repeat(8) {
@@ -124,7 +137,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun clickText(target: String): Boolean {
-        if (target.isBlank()) return false
+        if (target.isBlank() || isFinancialScreen()) return false
         val root = rootInActiveWindow ?: return false
         val nodes = root.findAccessibilityNodeInfosByText(target)
         val exact = nodes.sortedBy { if ((it.text ?: it.contentDescription)?.toString()?.equals(target, true) == true) 0 else 1 }
@@ -137,7 +150,10 @@ class JarvisAccessibilityService : AccessibilityService() {
         return false
     }
 
+    fun typeText(value: String): Boolean = typeText(value, null)
+
     fun typeText(value: String, index: Int?): Boolean {
+        if (value.isBlank() || isFinancialScreen()) return false
         val root = rootInActiveWindow ?: return false
         val field = index?.let { nodeAt(it) }?.takeIf { it.isEditable }
             ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
@@ -159,6 +175,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun scroll(direction: String, index: Int?): Boolean {
+        if (isFinancialScreen()) return false
         val dir = direction.lowercase(Locale.ROOT)
         val forward = dir == "down" || dir == "right"
         val node = index?.let { nodeAt(it) }?.let { scrollableAncestor(it) }
@@ -230,6 +247,29 @@ class JarvisAccessibilityService : AccessibilityService() {
         return dispatchGesture(g, null, null)
     }
 
+    private fun isInsideScreen(x: Int, y: Int): Boolean {
+        val m = resources.displayMetrics
+        return x in 0 until m.widthPixels && y in 0 until m.heightPixels
+    }
+
+    fun tap(x: Int, y: Int): Boolean {
+        if (isFinancialScreen() || !isInsideScreen(x, y)) return false
+        return gesture(x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat(), 80)
+    }
+
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 350): Boolean {
+        if (isFinancialScreen() || !isInsideScreen(x1, y1) || !isInsideScreen(x2, y2)) return false
+        return gesture(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), durationMs.coerceIn(100, 1500))
+    }
+
+    fun launchPackage(packageName: String): Boolean {
+        val safe = packageName.trim().take(180)
+        if (safe.isBlank() || ActionPolicy.isFinancialPackage(safe)) return false
+        val intent: Intent = packageManager.getLaunchIntentForPackage(safe) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try { startActivity(intent); true } catch (_: Exception) { false }
+    }
+
     fun global(type: String): Boolean = when (type.uppercase(Locale.ROOT)) {
         "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
         "BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
@@ -262,7 +302,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun showStopButton(onStop: () -> Unit) {
         if (stopView != null) return
         val b = Button(this).apply {
-            text = "■  STOP JARVIS"
+            text = "■  STOP CONTROL X"
             setTextColor(Color.WHITE)
             background = pill(Color.argb(230, 150, 20, 30))
             setPadding(40, 10, 40, 10)
@@ -287,7 +327,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             setPadding(44, 32, 44, 28)
         }
         val title = TextView(this).apply {
-            text = "Jarvis permission"
+            text = "Control X permission"
             setTextColor(Color.rgb(66, 199, 255))
             textSize = 14f
         }

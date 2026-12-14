@@ -1,4 +1,6 @@
-package com.amrish.jarvis
+package com.amrish.jarvis.autopilot
+
+import com.amrish.jarvis.JarvisAccessibilityService
 
 import android.content.Context
 import android.os.Handler
@@ -22,7 +24,7 @@ object AgentRunner {
 
     private const val MAX_STEPS = 20
     private val main = Handler(Looper.getMainLooper())
-    private val api = JarvisApi()
+    private val api = AgentApi()
     private var executor: ActionExecutor? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -95,16 +97,16 @@ object AgentRunner {
         }
     }
 
-    private fun handle(id: Int, a: JarvisAction) {
-        if (a.speechReply.isNotBlank()) { log("Jarvis: ${a.speechReply}"); speak(a.speechReply) }
+    private fun handle(id: Int, a: AgentAction) {
+        if (a.speechReply.isNotBlank()) { log("Control X: ${a.speechReply}"); speak(a.speechReply) }
         if (a.action == "none") { finish("DONE"); return }
         log("→ ${a.action} ${a.params}")
 
         val service = JarvisAccessibilityService.instance
         val needsConfirm = a.requiresConfirmation || a.action == "call" ||
-            (a.action == "click" && JarvisAction.isRiskyLabel(service?.labelAt(a.params.optInt("index", -1)).orEmpty())) ||
-            (a.action == "long_press" && JarvisAction.isRiskyLabel(service?.labelAt(a.params.optInt("index", -1)).orEmpty())) ||
-            (a.action == "click_text" && JarvisAction.isRiskyLabel(a.params.optString("target_text")))
+            (a.action == "click" && AgentAction.isRiskyLabel(service?.labelAt(a.params.optInt("index", -1)).orEmpty())) ||
+            (a.action == "long_press" && AgentAction.isRiskyLabel(service?.labelAt(a.params.optInt("index", -1)).orEmpty())) ||
+            (a.action == "click_text" && AgentAction.isRiskyLabel(a.params.optString("target_text")))
         if (!needsConfirm) { run(id, a); return }
 
         if (service == null) {
@@ -128,7 +130,7 @@ object AgentRunner {
         if (!shown) { speak("Permission box nahi dikha paaya, ruk raha hoon."); finish("CONFIRMATION FAILED") }
     }
 
-    private fun describeForConfirm(a: JarvisAction, s: JarvisAccessibilityService): String {
+    private fun describeForConfirm(a: AgentAction, s: JarvisAccessibilityService): String {
         val p = a.params
         return when (a.action) {
             "call" -> "Call ${p.optString("contact_name").ifBlank { p.optString("phone_number") }}?"
@@ -138,7 +140,7 @@ object AgentRunner {
         }
     }
 
-    private fun run(id: Int, a: JarvisAction) {
+    private fun run(id: Int, a: AgentAction) {
         status("DOING: ${a.action}")
         when (a.action) {
             "research_web" -> {
@@ -146,7 +148,7 @@ object AgentRunner {
                     main.post {
                         if (cancelled || id != runId) return@post
                         r.onSuccess { answer ->
-                            log("Jarvis: $answer")
+                            log("Control X: $answer")
                             speak(answer.take(600))
                             record(a, true, null, answer.take(400))
                         }.onFailure { record(a, false, it.message) }
@@ -176,7 +178,7 @@ object AgentRunner {
         else -> 600L
     }
 
-    private fun record(a: JarvisAction, ok: Boolean, error: String?, result: String? = null) {
+    private fun record(a: AgentAction, ok: Boolean, error: String?, result: String? = null) {
         val s = JSONObject().put("action", a.action).put("params", a.params).put("ok", ok)
         if (error != null) s.put("error", error.take(200))
         if (result != null) s.put("result", result)
@@ -189,6 +191,9 @@ object AgentRunner {
         t.language = if (language == "en-IN") Locale("en", "IN") else Locale("hi", "IN")
         t.speak(text.take(600), TextToSpeech.QUEUE_ADD, null, "jarvis_${System.nanoTime()}")
     }
+
+    /** True while the agent's voice is still talking (used to wait before listening again). */
+    fun isSpeaking(): Boolean = tts?.isSpeaking == true
 
     private fun status(s: String) { listener?.onStatus(s) }
     private fun log(s: String) { listener?.onLog(s) }

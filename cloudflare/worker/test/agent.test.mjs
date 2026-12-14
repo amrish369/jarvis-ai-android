@@ -1,9 +1,9 @@
-// Run: node worker/worker.test.mjs
+// Run: node cloudflare/worker/test/agent.test.mjs
 import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
 // Cloudflare Workers provide crypto.subtle.timingSafeEqual; Node does not.
 if (!crypto.subtle.timingSafeEqual) crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const { default: worker,  validateAgentDecision, isRiskyLabel, agentStep } = await import("./worker.js");
+const { default: worker,  validateAgentDecision, isRiskyLabel, agentStep } = await import("../worker.js");
 
 const ok = (d, screen = "") => validateAgentDecision(d, screen);
 const bad = (d, screen = "") => assert.throws(() => validateAgentDecision(d, screen));

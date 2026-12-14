@@ -1,4 +1,8 @@
-package com.amrish.jarvis
+package com.amrish.jarvis.autopilot
+
+import com.amrish.jarvis.AppCatalog
+import com.amrish.jarvis.JarvisAccessibilityService
+import com.amrish.jarvis.security.ActionPolicy
 
 import android.Manifest
 import android.app.SearchManager
@@ -28,18 +32,18 @@ class ActionExecutor(private val app: Context) {
         when (action) {
             "none", "wait", "research_web" -> null
             "launch_app" -> if (AppCatalog.launchByName(ctx, p.optString("app_name"))) null else "App not found or blocked: ${p.optString("app_name")}"
-            "open_url" -> view(Uri.parse(p.optString("url")).takeIf { it.scheme == "https" } ?: return "Only https links")
+            "open_url" -> if (ActionPolicy.isSafeHttpsUrl(p.optString("url"))) view(Uri.parse(p.optString("url"))) else "Only safe https links (finance sites blocked)"
             "web_search" -> webSearch(p.optString("query"))
             "youtube" -> youtube(p.optString("query"))
             "maps" -> maps(p.optString("query"), p.optBoolean("navigate", false))
             "set_alarm" -> start(Intent(AlarmClock.ACTION_SET_ALARM)
                 .putExtra(AlarmClock.EXTRA_HOUR, p.optInt("hour"))
                 .putExtra(AlarmClock.EXTRA_MINUTES, p.optInt("minute"))
-                .putExtra(AlarmClock.EXTRA_MESSAGE, p.optString("label", "Jarvis"))
+                .putExtra(AlarmClock.EXTRA_MESSAGE, p.optString("label", "Control X"))
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
             "set_timer" -> start(Intent(AlarmClock.ACTION_SET_TIMER)
                 .putExtra(AlarmClock.EXTRA_LENGTH, p.optInt("seconds"))
-                .putExtra(AlarmClock.EXTRA_MESSAGE, p.optString("label", "Jarvis"))
+                .putExtra(AlarmClock.EXTRA_MESSAGE, p.optString("label", "Control X"))
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
             "open_dialer" -> if (AppCatalog.openDialer(ctx, p.optString("phone_number").takeIf { it.isNotBlank() })) null else "Dialer not available"
             "call" -> call(p)
@@ -177,6 +181,6 @@ class ActionExecutor(private val app: Context) {
     }
 
     companion object {
-        const val NO_SERVICE = "Phone control is off. Enable Jarvis in Accessibility settings."
+        const val NO_SERVICE = "Phone control is off. Enable Control X in Accessibility settings."
     }
 }

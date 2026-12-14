@@ -4,66 +4,129 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Talks to the jarvis-ai-gateway Cloudflare Worker. */
 class JarvisApi {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .callTimeout(50, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .callTimeout(85, TimeUnit.SECONDS)
         .build()
 
-    private fun post(path: String, body: JSONObject, callback: (Result<JSONObject>) -> Unit) {
-        val builder = Request.Builder()
-            .url(BuildConfig.API_BASE_URL.trimEnd('/') + path)
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-        if (BuildConfig.API_TOKEN.isNotBlank()) builder.header("Authorization", "Bearer ${BuildConfig.API_TOKEN}")
-        client.newCall(builder.build()).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) = callback(Result.failure(e))
+
+    fun research(
+        query: String,
+        language: String,
+        history: List<Pair<String, String>>,
+        callback: (Result<String>) -> Unit
+    ) {
+        val historyJson = org.json.JSONArray()
+        history.takeLast(8).forEach { (role, content) ->
+            historyJson.put(JSONObject().put("role", role).put("content", content.take(1200)))
+        }
+
+        val body = JSONObject()
+            .put("query", query.take(1000))
+            .put("language", language)
+            .put("history", historyJson)
+            .toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+
+        val requestBuilder = Request.Builder()
+            .url(BuildConfig.API_BASE_URL.trimEnd('/') + "/v1/research")
+            .post(body)
+
+        com.amrish.jarvis.auth.AuthStore.bearer()?.let {
+            requestBuilder.header("Authorization", "Bearer $it")
+        }
+
+        client.newCall(requestBuilder.build()).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                callback(Result.failure(e))
+            }
+
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.use {
-                    val text = it.body?.string().orEmpty()
                     if (!it.isSuccessful) {
-                        val reason = when (it.code) {
-                            401 -> "Server token galat hai (HTTP 401)"
-                            404 -> "Server par ye feature nahi hai (HTTP 404)"
-                            429 -> "Bahut zyada requests, thoda ruko (HTTP 429)"
-                            else -> "Server error HTTP ${it.code}"
-                        }
-                        callback(Result.failure(IllegalStateException(reason)))
+                        if (it.code == 401) com.amrish.jarvis.auth.AuthStore.onUnauthorized()
+                        callback(Result.failure(
+                            IllegalStateException(
+                                researchErrorMessage(it.code, it.body?.string())
+                            )
+                        ))
                         return
                     }
-                    try { callback(Result.success(JSONObject(text))) } catch (e: Exception) { callback(Result.failure(e)) }
+                    try {
+                        val json = JSONObject(it.body?.string().orEmpty())
+                        callback(Result.success(json.optString("answer")))
+                    } catch (e: Exception) {
+                        callback(Result.failure(e))
+                    }
                 }
             }
         })
     }
 
-    /** Asks the agent for the next action. */
-    fun agentStep(
-        goal: String,
-        language: String,
-        steps: JSONArray,
-        screen: String,
-        foregroundApp: String,
-        callback: (Result<JarvisAction>) -> Unit
-    ) {
-        val body = JSONObject()
-            .put("goal", goal.take(1500))
-            .put("language", language)
-            .put("steps", steps)
-            .put("screen", screen.take(6000))
-            .put("foreground_app", foregroundApp.take(120))
-        post("/v1/agent/step", body) { r -> callback(r.mapCatching { JarvisAction.parse(it) }) }
+
+    private fun researchErrorMessage(code: Int, raw: String?): String {
+        val detail = try {
+            JSONObject(raw.orEmpty()).optString("detail")
+        } catch (_: Exception) {
+            ""
+        }
+
+        return when (code) {
+            401 -> "Not authorised. Open Settings → Pair this device."
+            429 -> "Research service is busy. Please try again shortly."
+            502, 503, 504 -> if (detail.isNotBlank()) detail
+                else "Research providers are temporarily unavailable. Please retry."
+            else -> if (detail.isNotBlank()) detail
+                else "Research server error: HTTP $code"
+        }
     }
 
-    /** Web research with a spoken answer. */
-    fun research(query: String, language: String, callback: (Result<String>) -> Unit) {
-        val body = JSONObject().put("query", query.take(1000)).put("language", language)
-        post("/v1/research", body) { r -> callback(r.mapCatching { it.getString("answer") }) }
+    fun decide(text: String, language: String, callback: (Result<JarvisAction>) -> Unit) {
+        val body = JSONObject()
+            .put("text", text.take(1500))
+            .put("language", language)
+            .toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+
+        val requestBuilder = Request.Builder()
+            .url(BuildConfig.API_BASE_URL.trimEnd('/') + "/v1/command")
+            .post(body)
+
+        com.amrish.jarvis.auth.AuthStore.bearer()?.let {
+            requestBuilder.header("Authorization", "Bearer $it")
+        }
+
+        client.newCall(requestBuilder.build()).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                callback(Result.failure(e))
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.use {
+                    if (!it.isSuccessful) {
+                        if (it.code == 401) com.amrish.jarvis.auth.AuthStore.onUnauthorized()
+                        callback(Result.failure(
+                            IllegalStateException(
+                                if (it.code == 401) "Not authorised. Open Settings → Pair this device."
+                                else "AI server error: HTTP ${it.code}"
+                            )
+                        ))
+                        return
+                    }
+
+                    try {
+                        val payload = JSONObject(it.body?.string().orEmpty())
+                        callback(Result.success(JarvisAction.parse(payload)))
+                    } catch (e: Exception) {
+                        callback(Result.failure(e))
+                    }
+                }
+            }
+        })
     }
 }
