@@ -55,6 +55,7 @@ class AgentApi {
         screen: String,
         foregroundApp: String,
         screenshot: String?,
+        experience: String,
         callback: (Result<AgentAction>) -> Unit
     ) {
         val body = JSONObject()
@@ -63,6 +64,9 @@ class AgentApi {
             .put("steps", steps)
             .put("screen", screen.take(6000))
             .put("foreground_app", foregroundApp.take(120))
+            .put("accessibility_on", screen.startsWith("Control X accessibility service: ON"))
+        // Past results of similar tasks from this phone (self-improvement); the gateway shows them to the AI.
+        if (experience.isNotBlank()) body.put("experience", experience.take(1200))
         // Small JPEG (base64) only when vision is needed; the gateway sends it to a vision model.
         if (!screenshot.isNullOrEmpty() && screenshot.length <= MAX_SCREENSHOT_CHARS) body.put("screenshot", screenshot)
         post("/v1/agent/step", body) { r -> callback(r.mapCatching { AgentAction.parse(it) }) }

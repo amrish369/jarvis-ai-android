@@ -87,6 +87,11 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <service
+            android:name=".voice.ConversationService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
 
         <provider
             android:name="androidx.core.content.FileProvider"

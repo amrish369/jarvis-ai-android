@@ -76,6 +76,10 @@ class WakeWordService : Service() {
 
     private fun begin() {
         if (!running || paused) return
+        // Never fight the continuous conversation (or the bubble) for the microphone.
+        if (VoiceState.micBusy()) { pauseForOthers(); return }
+        handler.removeCallbacks(micWatch)
+        handler.postDelayed(micWatch, 1500)
         val offline = Prefs.offlineWakeEnabled(this)
         when {
             offline && VoskModelManager.isReady(this) -> startVosk()
@@ -214,6 +218,23 @@ class WakeWordService : Service() {
             }
             handler.postDelayed({ resumeWhenFree() }, 6000)
         }
+    }
+
+    private val micWatch = object : Runnable {
+        override fun run() {
+            if (!running || paused) return
+            if (VoiceState.conversationActive || VoiceState.bubbleListening) pauseForOthers()
+            else handler.postDelayed(this, 1500)
+        }
+    }
+
+    private fun pauseForOthers() {
+        paused = true
+        handler.removeCallbacks(micWatch)
+        stopVosk()
+        stopAndroidFallback()
+        updateNotification("Paused while Control X is listening")
+        handler.postDelayed({ resumeWhenFree() }, 2000)
     }
 
     private fun resumeWhenFree() {
