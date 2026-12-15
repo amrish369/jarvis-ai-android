@@ -36,6 +36,7 @@ class AgentApi {
                             401 -> "Not authorised. Settings → Pair this device (HTTP 401)"
                             404 -> "Server par ye feature nahi hai (HTTP 404)"
                             429 -> "Bahut zyada requests, thoda ruko (HTTP 429)"
+                            503 -> "AI abhi busy hai (HTTP 503)"
                             else -> "Server error HTTP ${it.code}"
                         }
                         callback(Result.failure(IllegalStateException(reason)))
@@ -56,6 +57,7 @@ class AgentApi {
         foregroundApp: String,
         screenshot: String?,
         experience: String,
+        notepad: String,
         callback: (Result<AgentAction>) -> Unit
     ) {
         val body = JSONObject()
@@ -67,6 +69,8 @@ class AgentApi {
             .put("accessibility_on", screen.startsWith("Control X accessibility service: ON"))
         // Past results of similar tasks from this phone (self-improvement); the gateway shows them to the AI.
         if (experience.isNotBlank()) body.put("experience", experience.take(1200))
+        // The agent's plan and progress from the previous step (Worker v6 gives it back each turn).
+        if (notepad.isNotBlank()) body.put("notepad", notepad.take(1200))
         // Small JPEG (base64) only when vision is needed; the gateway sends it to a vision model.
         if (!screenshot.isNullOrEmpty() && screenshot.length <= MAX_SCREENSHOT_CHARS) body.put("screenshot", screenshot)
         post("/v1/agent/step", body) { r -> callback(r.mapCatching { AgentAction.parse(it) }) }

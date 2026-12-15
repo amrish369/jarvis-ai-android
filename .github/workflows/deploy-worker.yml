@@ -1,0 +1,55 @@
+name: Deploy Worker
+# Run by hand: Actions → Deploy Worker → Run workflow.
+# preview = upload a test version (not live), deploy = make the current main the live gateway.
+# Needs repo secrets CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers" template) and CLOUDFLARE_ACCOUNT_ID.
+'on':
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'preview = test version only, deploy = go live'
+        type: choice
+        options: [preview, deploy]
+        default: deploy
+permissions:
+  contents: read
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Worker tests
+        run: |
+          node --test cloudflare/worker/test/worker.test.mjs
+          node cloudflare/worker/test/agent.test.mjs
+      - name: Check Cloudflare secrets
+        env:
+          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$T" ] || [ -z "$A" ]; then
+            echo "::error::Add repo secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+      - name: Upload or deploy
+        working-directory: cloudflare/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$MODE" = "deploy" ]; then
+            npx --yes wrangler@4 deploy
+          else
+            npx --yes wrangler@4 versions upload --message "preview ${GITHUB_SHA::7}"
+          fi
+      - name: Live health check
+        if: inputs.mode == 'deploy'
+        run: |
+          sleep 8
+          curl -s --max-time 20 https://jarvis-ai-gateway.yadavamarish11.workers.dev/health
+          echo
+          curl -s --max-time 20 https://jarvis-ai-gateway.yadavamarish11.workers.dev/health | grep -q '"version":6'

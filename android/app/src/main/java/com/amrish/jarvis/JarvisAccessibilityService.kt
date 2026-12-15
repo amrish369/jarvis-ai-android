@@ -134,6 +134,26 @@ class JarvisAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) walk(node.getChild(i), lines, depth + 1)
     }
 
+    /**
+     * Cheap fingerprint of what is on screen (app + visible texts), used to tell whether an action
+     * changed anything and whether the screen has finished loading. Does not touch the element list.
+     */
+    fun screenSignature(): String {
+        val root = rootInActiveWindow ?: return "none"
+        val sb = StringBuilder(root.packageName?.toString().orEmpty())
+        var count = 0
+        fun visit(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 25 || count > 150 || !n.isVisibleToUser) return
+            val t = n.text ?: n.contentDescription
+            if (!t.isNullOrBlank()) { sb.append('|').append(t.toString().take(40)); count++ }
+            if (n.isChecked) sb.append("[on]")
+            if (n.isFocused) sb.append("[f]")
+            for (i in 0 until n.childCount) visit(n.getChild(i), depth + 1)
+        }
+        visit(root, 0)
+        return sb.toString().hashCode().toString() + ":" + count
+    }
+
     private fun nodeAt(index: Int): AccessibilityNodeInfo? = lastNodes.getOrNull(index)?.takeIf { it.refresh() }
 
     fun labelAt(index: Int): String {

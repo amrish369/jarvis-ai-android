@@ -22,7 +22,18 @@
 ## Rate limit
 30 requests/minute per caller. Uses the `LIMITER` Workers Rate Limiting binding, and falls back to a per-isolate counter.
 
-## Deploying
+## Deploying (one click, from GitHub)
+One-time setup: add two repo secrets in GitHub → Settings → Secrets and variables → Actions:
+- `CLOUDFLARE_API_TOKEN`: Cloudflare dashboard → My Profile → API Tokens → Create Token → template **Edit Cloudflare Workers**.
+- `CLOUDFLARE_ACCOUNT_ID`: shown on the Cloudflare dashboard's Workers & Pages overview (right side).
+
+Then GitHub → Actions → **Deploy Worker** → Run workflow (`deploy`). It runs the tests, deploys, and checks `/health` shows version 6.
+`preview` uploads a test version without making it live.
+
+Agent model: Gemini (`GEMINI_AGENT_MODEL` variable, default `gemini-2.5-flash`) first, then Groq `gpt-oss-120b`, then `gpt-oss-20b`.
+To change the model, set the `GEMINI_AGENT_MODEL` variable on the Worker (e.g. a newer Flash model); no code change needed.
+
+Manual route:
 1. Upload a version without deploying it.
 2. Test the version's preview URL (`<id8>-jarvis-ai-gateway.yadavamarish11.workers.dev`) with the smoke test.
 3. Deploy 100% only after the owner approves.

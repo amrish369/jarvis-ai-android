@@ -166,3 +166,18 @@ Run locally: `cd backend && pip install -r requirements-dev.txt && pytest -q tes
 - Say **"galat"** right after a task to mark it as wrong.
 - Settings → **What Jarvis has learned** shows the last 7 days' success rate and recent lessons, plus **Forget everything**.
 - Deploy **Worker v5** for the server-side hints and repeat guard. The phone-side fixes work with the current Worker too.
+
+## v1.5 — a stronger multi-step agent (ideas from Mobile-Agent-v2, Minitap mobile-use, Panda)
+
+**Why multi-step stopped after 3–4 steps:** two things.
+- The live Worker was still v3, so none of the v4/v5 agent improvements were running.
+- The agent used Groq `gpt-oss-120b` first. On Groq's free plan that model allows only 8,000 tokens/min and 10 requests/min. One step with a full screen is about 3–4K tokens, so the minute's budget ran out after 2–3 steps.
+
+**What changed (Worker v6 + app):**
+- **Model chain:** Gemini first (higher free limits), then Groq `gpt-oss-120b`, then `gpt-oss-20b`. A model that answers "limit reached" (429) is skipped for 60 s. When every model is busy, the Worker answers 503 with `Retry-After`, and the phone waits 10/20/30 s and says "Ek second" instead of failing.
+- **Notepad plan memory** (Mobile-Agent-v2 / Panda): every step the AI writes a short plan with `[x]` done / `[ ]` to-do sub-steps, plus facts it found. The phone sends it back next step, so long tasks don't lose track.
+- **Reflection:** after every action the phone checks whether the screen actually changed. "Screen UNCHANGED" tells the AI the tap missed, so it tries another way. Taps that change nothing count as misses for the loop guard, and they turn on screenshot vision for the next step.
+- **Waits for the screen to load:** instead of fixed delays, the phone waits until two reads 400 ms apart match (max ~5 s). Fast screens go faster, slow apps don't get read half-loaded.
+- **Verify before done:** the AI must see proof on screen (message in the chat, toggle on) before it says done. It also closes popups and ads, taps inputs before typing, and waits once when something is loading.
+- **Step limit 25** (was 20). Only the last 12 steps go to the AI in full; older ones live in the notepad, which keeps each request small.
+- **One-click Worker deploy:** GitHub → Actions → **Deploy Worker** (see `cloudflare/worker/README.md` for the two Cloudflare secrets).

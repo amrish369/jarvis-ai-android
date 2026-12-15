@@ -1,0 +1,15 @@
+# Used by .github/workflows/deploy-worker.yml. Secrets (GROQ_API_KEY, GEMINI_API_KEY, JARVIS_API_TOKEN,
+# pairing keys) stay in Cloudflare and are not touched by a deploy.
+name = "jarvis-ai-gateway"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = true
+keep_vars = true
+
+# Optional: if the live Worker has a Workers Rate Limiting binding called LIMITER, copy it here, e.g.
+# [[ratelimits]]
+# name = "LIMITER"
+# namespace_id = "1001"
+# simple = { limit = 30, period = 60 }
+# Without it the Worker uses its built-in per-isolate limiter.
