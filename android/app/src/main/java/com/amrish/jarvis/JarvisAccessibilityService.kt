@@ -47,16 +47,23 @@ import java.util.Locale
  */
 class JarvisAccessibilityService : AccessibilityService() {
     companion object {
-        @Volatile var instance: JarvisAccessibilityService? = null
-            private set
+        /** The live, connected service, or null. Cleared on unbind/destroy, so it is never a stale instance. */
+        @Volatile private var live: JarvisAccessibilityService? = null
+        val instance: JarvisAccessibilityService? get() = live
 
-        fun isEnabled(): Boolean = instance != null
+        /** True only while Android has the service bound and connected (not just "ON in Settings"). */
+        fun isConnected(): Boolean = live != null
+
+        /** Kept for older callers: means connected. Use [AccessibilityStatus] for the full state. */
+        fun isEnabled(): Boolean = isConnected()
         private const val MAX_ELEMENTS = 70
         private const val SCREENSHOT_WIDTH = 720
     }
 
     /** Nodes from the last screen snapshot, by the index the AI sees. */
     private val lastNodes = mutableListOf<AccessibilityNodeInfo>()
+    /** Label of each node when the screen was read, to detect an index that now points at something else. */
+    private val lastLabels = mutableListOf<String>()
     private var stopView: View? = null
     private var confirmView: View? = null
 
@@ -66,8 +73,16 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = this
-        if (Prefs.bubbleEnabled(this)) showBubble()
+        live = this
+        AccessibilityStatus.onChanged(this)
+        // A bubble failure must never stop the service from counting as connected.
+        if (Prefs.bubbleEnabled(this)) try { showBubble() } catch (_: Exception) { }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        tearDown()
+        AccessibilityStatus.onChanged(applicationContext, restartGrace = true)
+        return super.onUnbind(intent)
     }
 
     @Volatile private var lastEventPackage: String? = null
@@ -78,12 +93,15 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        hideStopButton()
-        hideConfirmation()
-        hideBubble()
-        endCommandListening()
-        if (instance === this) instance = null
+        tearDown()
+        AccessibilityStatus.onChanged(applicationContext, restartGrace = true)
         super.onDestroy()
+    }
+
+    private fun tearDown() {
+        if (live === this) live = null
+        try { hideStopButton(); hideConfirmation(); hideBubble(); endCommandListening() } catch (_: Exception) { }
+        lastNodes.clear(); lastLabels.clear()
     }
 
     fun foregroundPackage(): String =
@@ -97,6 +115,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     /** Numbered list of useful elements, e.g. `[3] button "Send"`. Indices are valid until the next call. */
     fun describeScreen(): String {
         lastNodes.clear()
+        lastLabels.clear()
         val root = rootInActiveWindow ?: return "No active window"
         if (isFinancialScreen()) return "Financial app is open. Control X does not read or control banking, UPI or trading apps."
         val lines = mutableListOf<String>()
@@ -125,6 +144,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (useful) {
             val idx = lastNodes.size
             lastNodes.add(node)
+            lastLabels.add(label)
             val extra = buildString {
                 if (node.isFocused) append(" (focused)")
                 if (!node.isEnabled) append(" (disabled)")
@@ -154,7 +174,66 @@ class JarvisAccessibilityService : AccessibilityService() {
         return sb.toString().hashCode().toString() + ":" + count
     }
 
-    private fun nodeAt(index: Int): AccessibilityNodeInfo? = lastNodes.getOrNull(index)?.takeIf { it.refresh() }
+    /**
+     * The node for [index] from the last screen read, refreshed. Null when it left the screen or now shows
+     * a different label (the screen changed after it was read), so a stale index never taps the wrong thing.
+     */
+    private fun nodeAt(index: Int): AccessibilityNodeInfo? {
+        val n = lastNodes.getOrNull(index) ?: return null
+        if (!n.refresh() || !n.isVisibleToUser) return null
+        val expected = lastLabels.getOrNull(index).orEmpty()
+        if (expected.isNotBlank() && currentLabel(n) != expected) return null
+        return n
+    }
+
+    private fun currentLabel(node: AccessibilityNodeInfo): String {
+        val text = node.text?.toString()?.trim()?.replace("\n", " ").orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.replace("\n", " ").orEmpty()
+        val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString()?.trim().orEmpty() else ""
+        return listOf(text, desc, hint).firstOrNull { it.isNotBlank() }.orEmpty().take(80)
+    }
+
+    // ── media playback (YouTube) ──
+
+    /**
+     * Fresh signals from the current screen for playback checks: `id:<view id>` and `desc:<content description>`
+     * of visible nodes. Read from a new root every call, so it always reflects the screen after a transition.
+     */
+    fun playerSignals(): List<String> {
+        if (isFinancialScreen()) return emptyList()
+        val root = rootInActiveWindow ?: return emptyList()
+        val out = mutableListOf<String>()
+        fun visit(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 30 || out.size > 400 || !n.isVisibleToUser) return
+            n.viewIdResourceName?.let { out.add("id:$it") }
+            n.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { out.add("desc:" + it.take(200)) }
+            for (i in 0 until n.childCount) visit(n.getChild(i), d + 1)
+        }
+        visit(root, 0)
+        return out
+    }
+
+    /**
+     * Taps the most relevant video in a YouTube results list (skips ads, Shorts and [skip] labels).
+     * Returns the label that was tapped, or null when no video result is visible.
+     */
+    fun clickBestVideoResult(query: String, skip: Set<String>): String? {
+        if (isFinancialScreen()) return null
+        val root = rootInActiveWindow ?: return null
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
+        fun visit(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 30 || candidates.size > 40 || !n.isVisibleToUser) return
+            val label = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
+            if (n.isClickable && label.isNotBlank()) candidates.add(n to label)
+            for (i in 0 until n.childCount) visit(n.getChild(i), d + 1)
+        }
+        visit(root, 0)
+        val labels = candidates.map { it.second }
+        val pick = com.amrish.jarvis.autopilot.PlaybackCheck.bestResult(query, labels, skip) ?: return null
+        val node = candidates[pick].first
+        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK) || tapCenter(node)) return candidates[pick].second
+        return null
+    }
 
     fun labelAt(index: Int): String {
         val n = lastNodes.getOrNull(index) ?: return ""

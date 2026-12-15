@@ -37,7 +37,7 @@ assert.equal((await call("/v1/agent/step", { goal: "x" }, "wrong")).status, 401)
 assert.equal((await call("/v1/agent/step", { goal: "" })).status, 422);
 assert.equal((await call("/v1/task", { text: "x" })).status, 404);
 const h = await worker.fetch(new Request("https://x/health"), env);
-assert.equal((await h.json()).version, 6);
+assert.equal((await h.json()).version, 7);
 
 // agent with a mocked provider
 const realFetch = globalThis.fetch;
@@ -121,5 +121,18 @@ globalThis.fetch = async () => new Response("{}", { status: 429 });
 await assert.rejects(() => agentLLM([{ role: "user", content: "u" }], { GEMINI_API_KEY: "g", GROQ_API_KEY: "k" }), e => e.busy === true);
 assert.equal((await call("/v1/agent/step", { goal: "x", notepad: 7 })).status, 422);
 
+// v7: play goals — youtube is never "done", and repeating the search is not success
+assert.ok(!repeatsSuccess([{ action: "youtube", params: { query: "kesariya" }, ok: true }], "youtube", { query: "kesariya" }, { playback: true }));
+assert.ok(repeatsSuccess([{ action: "youtube", params: { query: "kesariya" }, ok: true }], "youtube", { query: "kesariya" }));
+globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"speech_reply":"Gaana chal raha hai","action":"youtube","params":{"query":"kesariya"},"done":true}' } }] }), { status: 200 });
+const play = await agentStep({ goal: "kesariya gaana chalao", steps: [], screen: "x", playback_required: true }, { GROQ_API_KEY: "k" });
+assert.equal(play.action, "youtube");
+assert.equal(play.done, false);
+const rep2 = await agentStep({ goal: "kesariya gaana chalao", steps: [{ action: "youtube", params: { query: "kesariya" }, ok: true }], screen: "x", playback_required: true }, { GROQ_API_KEY: "k" });
+assert.equal(rep2.action, "youtube"); // passed to the phone, which verifies/recovers instead of ending
+assert.equal(rep2.done, false);
+const notPlay = await agentStep({ goal: "youtube par kesariya search karo", steps: [], screen: "x" }, { GROQ_API_KEY: "k" });
+assert.equal(notPlay.done, true);
+assert.equal((await call("/v1/agent/step", { goal: "x", playback_required: "yes" })).status, 422);
 globalThis.fetch = realFetch;
 console.log("worker tests passed");

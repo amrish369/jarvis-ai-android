@@ -58,6 +58,7 @@ class AgentApi {
         screenshot: String?,
         experience: String,
         notepad: String,
+        taskState: JSONObject? = null,
         callback: (Result<AgentAction>) -> Unit
     ) {
         val body = JSONObject()
@@ -71,6 +72,8 @@ class AgentApi {
         if (experience.isNotBlank()) body.put("experience", experience.take(1200))
         // The agent's plan and progress from the previous step (Worker v6 gives it back each turn).
         if (notepad.isNotBlank()) body.put("notepad", notepad.take(1200))
+        // Task facts kept on the phone across retries and provider fallback (e.g. playback must be verified).
+        taskState?.let { if (it.has("playback_required")) body.put("playback_required", it.optBoolean("playback_required")) }
         // Small JPEG (base64) only when vision is needed; the gateway sends it to a vision model.
         if (!screenshot.isNullOrEmpty() && screenshot.length <= MAX_SCREENSHOT_CHARS) body.put("screenshot", screenshot)
         post("/v1/agent/step", body) { r -> callback(r.mapCatching { AgentAction.parse(it) }) }

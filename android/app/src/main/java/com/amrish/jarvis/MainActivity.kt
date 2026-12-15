@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.AlertDialog
 import android.app.Activity
 import android.content.Intent
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Build
@@ -101,7 +104,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         attachAgentListener()
         attachConversationHooks()
         appUpdater = AppUpdater(this)
+        watchControlState()
         refreshAccessibilityStatus()
+    }
+
+    // ── phone-control status: Disabled / Connecting / Connected / Disconnected, updated live ──
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val controlListener: (ControlState) -> Unit = { refreshAccessibilityStatus() }
+    private val settingsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            // The user just toggled the service in Settings: give Android time to bind it.
+            AccessibilityStatus.onChanged(this@MainActivity, restartGrace = true)
+        }
+    }
+    private val connectingTicker = Runnable { refreshAccessibilityStatus() }
+
+    private fun watchControlState() {
+        AccessibilityStatus.addListener(controlListener)
+        try {
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, settingsObserver)
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED), false, settingsObserver)
+        } catch (_: Exception) { }
     }
 
 
@@ -431,8 +457,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
         if (service == null) {
-            setStatus("Enable Control X in Accessibility to show the bubble")
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            val state = AccessibilityStatus.current(this)
+            if (state == ControlState.DISABLED) {
+                setStatus("Enable Control X in Accessibility to show the bubble")
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } else {
+                // Enabled but not bound yet: the bubble appears by itself once the service connects.
+                setStatus(AccessibilityStatus.statusLine(state))
+            }
             return
         }
         service.showBubble()
@@ -546,12 +578,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             this, Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
 
-        val accessibility = JarvisAccessibilityService.isEnabled()
+        val accessibility = AccessibilityStatus.details(AccessibilityStatus.current(this))
 
         val details = """
             MICROPHONE: ${if (mic) "GRANTED" else "NOT GRANTED"}
             CONTACTS: ${if (contacts) "GRANTED" else "NOT GRANTED"}
-            ACCESSIBILITY: ${if (accessibility) "ENABLED" else "DISABLED"}
+            ACCESSIBILITY: $accessibility
 
             Microphone and Contacts are requested only when needed.
             Accessibility must be enabled manually by you.
@@ -766,7 +798,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (globalAction != null) {
             val service = JarvisAccessibilityService.instance
             if (service == null) {
-                reply("Enable Control X Accessibility permission first.")
+                reply(AccessibilityStatus.unavailableMessage(AccessibilityStatus.current(this)))
                 return true
             }
             val ok = service.global(globalAction)
@@ -784,7 +816,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (lower in downCommands || lower in upCommands) {
             val service = JarvisAccessibilityService.instance
             if (service == null) {
-                reply("Enable Control X Accessibility permission first.")
+                reply(AccessibilityStatus.unavailableMessage(AccessibilityStatus.current(this)))
                 return true
             }
 
@@ -929,8 +961,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             agentPermissions.launch(missing.toTypedArray())
             return
         }
-        if (!JarvisAccessibilityService.isEnabled()) {
-            setStatus("Enable Control X in Accessibility for screen control")
+        when (AccessibilityStatus.current(this)) {
+            ControlState.DISABLED -> setStatus("Enable Control X in Accessibility for screen control")
+            ControlState.DISCONNECTED -> setStatus(AccessibilityStatus.statusLine(ControlState.DISCONNECTED))
+            else -> Unit // connected, or connecting: the agent waits for the live service itself
         }
         AgentRunner.start(goal, language)
     }
@@ -956,30 +990,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             window.decorView.postDelayed({ resumeListeningAfterAgent(attempt + 1) }, 400L)
         } else scheduleNextListening(600L)
     }
-
-    private fun dispatch(decision: JarvisAction) {
-        val params = decision.params
-        val service = JarvisAccessibilityService.instance
-        val ok = when (decision.action) {
-            "none" -> true
-            "launch_app" -> AppCatalog.launchByName(this, params.optString("package").ifBlank { params.optString("app_name").ifBlank { params.optString("name") } })
-            "open_dialer" -> AppCatalog.openDialer(this, params.optString("phone_number").takeIf { it.isNotBlank() })
-            "research_web" -> { runWebResearch(params.optString("query")); true }
-            "open_url" -> openSecureBrowser(params.optString("url"))
-            "call_contact" -> requestContactDial(params.optString("contact_name"))
-            "click_text" -> service?.clickText(params.optString("target_text")) ?: false
-            "type_text" -> service?.typeText(params.optString("input_text")) ?: false
-            "tap_xy" -> service?.tap(params.optInt("x", -1), params.optInt("y", -1)) ?: false
-            "global_action" -> service?.global(params.optString("global_type")) ?: false
-            else -> false
-        }
-        if (!ok && decision.action != "none") {
-            setStatus(if (service == null && decision.action !in setOf("launch_app", "open_dialer"))
-                "Enable Jarvis in Accessibility settings first." else "Action could not be completed.")
-        } else setStatus("READY")
-    }
-
-
 
     private fun openBrowserResearch(query: String) {
         val clean = query.trim().take(300)
@@ -1176,11 +1186,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun refreshAccessibilityStatus() {
-        setStatus(if (JarvisAccessibilityService.isEnabled()) "CONTROL ENGINE ONLINE"
-            else "ENABLE ACCESSIBILITY CONTROL")
+        if (!::status.isInitialized || isFinishing || isDestroyed) return
+        val state = AccessibilityStatus.current(this)
+        // Never overwrite the agent's own progress line while a task runs.
+        if (!AgentRunner.running) setStatus(AccessibilityStatus.statusLine(state))
+        uiHandler.removeCallbacks(connectingTicker)
+        // While connecting, re-check every second so the line moves on to Connected or Disconnected by itself.
+        if (state == ControlState.CONNECTING) uiHandler.postDelayed(connectingTicker, 1000L)
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(connectingTicker)
+        AccessibilityStatus.removeListener(controlListener)
+        try { contentResolver.unregisterContentObserver(settingsObserver) } catch (_: Exception) { }
         AgentRunner.listener = null
         com.amrish.jarvis.voice.ConversationService.onStatus = null
         com.amrish.jarvis.voice.ConversationService.heard = null
