@@ -412,6 +412,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         mainHandler.post {
             if (AgentRunner.running) { AgentRunner.stop(); return@post }
             if (commandRecognizer != null) { endCommandListening(); return@post }
+            if (VoiceState.conversationActive) { toast("Conversation on hai, seedha boliye"); return@post }
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 toast("Microphone permission chahiye — Control X kholo")
                 openControlX()

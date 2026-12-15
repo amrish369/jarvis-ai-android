@@ -140,3 +140,29 @@ Run locally: `cd backend && pip install -r requirements-dev.txt && pytest -q tes
 ### Floating Jarvis bubble
 - Settings → **Floating Jarvis bubble**. A draggable **J** button floats over every app. It's an accessibility overlay, so it needs no "display over other apps" permission.
 - Tap it and speak to send the command to the agent right where you are. Tap it again while the agent runs to stop it. Long-press opens Control X. Drag it to move; it snaps to the nearest edge and remembers its place.
+
+## v1.4 — reliable background conversation, no repeats, self-improvement
+
+### Continuous conversation keeps working in other apps
+- Menu → **New voice conversation** now runs in a foreground service (`ConversationService`) with a "Control X conversation" notification. Android only allows background microphone use that way, so listening no longer dies after Control X opens YouTube or another app.
+- The loop listens, hands the sentence to the agent, waits until the agent has finished **and stopped talking**, then listens again. Silence restarts quickly; real errors back off.
+- Say **"stop" / "bas" / "ruk jao"** to stop a running task. With nothing running, the same words end the conversation. The notification has a Stop button.
+- The wake-word listener pauses on its own while a conversation or the bubble is using the mic.
+
+### No more repeated commands
+- **"open YouTube" / "YouTube kholo" / "यूट्यूब खोलो"** now opens the app directly on the phone, once, with no AI round trip.
+- **Echo filter:** the mic no longer reacts when it picks up Control X's own reply (e.g. "Opening YouTube"). Before, that echo started the same task again.
+- **Loop guard:** if the AI asks for the same app, link or search that already worked, the task ends as done. If it repeats the same step three times, or four steps in a row fail, it stops and says so. Worker v5 has the same guard on the server.
+
+### No more trips into Settings / TalkBack
+- The screen sent to the AI now always says whether Control X accessibility is ON. Control X's own window is no longer offered as something to tap.
+- **Blocked on the phone:** opening Accessibility settings while the service is on, and tapping TalkBack, Select to Speak or screen-reader toggles.
+- The accessibility service now declares itself as generic feedback, not spoken feedback, so apps don't treat Control X like a screen reader.
+- AI server errors are retried twice before a task fails.
+
+### Self-improvement, day by day (on this phone only)
+- Every finished task is saved with what was done and whether it worked. For a similar goal later, the agent gets these results as hints: repeat what worked, avoid what failed. Worker v5 shows the hints to the AI.
+- App names that worked are remembered, so "open X" gets faster.
+- Say **"galat"** right after a task to mark it as wrong.
+- Settings → **What Jarvis has learned** shows the last 7 days' success rate and recent lessons, plus **Forget everything**.
+- Deploy **Worker v5** for the server-side hints and repeat guard. The phone-side fixes work with the current Worker too.

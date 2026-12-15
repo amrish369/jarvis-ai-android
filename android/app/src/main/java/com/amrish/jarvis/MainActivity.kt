@@ -53,8 +53,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val micPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startListening()
+        if (granted && pendingConversation) { pendingConversation = false; startConversation() }
+        else if (granted) startListening()
         else {
+            pendingConversation = false
             continuousMode = false
             setStatus("Microphone permission is required for voice input.")
         }
@@ -97,6 +99,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         buildUi()
         AgentRunner.init(this)
         attachAgentListener()
+        attachConversationHooks()
         appUpdater = AppUpdater(this)
         refreshAccessibilityStatus()
     }
@@ -363,7 +366,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             pairLabel,
             bubbleLabel,
             visionLabel,
-            wakeLabel
+            wakeLabel,
+            "What Jarvis has learned"
         )
 
         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -396,7 +400,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         setStatus(if (on) "OFFLINE WAKE WORD ON" else "OFFLINE WAKE WORD OFF")
                         transcript.text = "Restart wake listening from the menu to apply."
                     }
+                    8 -> showLearning()
                 }
+            }
+            .show()
+    }
+
+    private fun showLearning() {
+        com.amrish.jarvis.learning.LearningStore.init(this)
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("What Jarvis has learned")
+            .setMessage(com.amrish.jarvis.learning.LearningStore.summary() +
+                "\n\nJarvis remembers what worked and what failed, on this phone only, and uses it next time. " +
+                "Say \"galat\" right after a task to mark it as wrong.")
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Forget everything") { _, _ ->
+                com.amrish.jarvis.learning.LearningStore.clear()
+                setStatus("LEARNING MEMORY CLEARED")
             }
             .show()
     }
@@ -511,7 +531,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == ACTION_WAKE) {
-            startConversation()
+            // One command after "Hey Jarvis" (accessibility off). Continuous mode is started from the menu.
+            continuousMode = false
+            requestMicAndListen()
         }
     }
 
@@ -576,15 +598,43 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (::status.isInitialized) refreshAccessibilityStatus()
     }
 
+    /**
+     * Continuous conversation runs in a foreground service so it keeps listening after Control X
+     * opens another app. The screen only shows its status.
+     */
     private fun startConversation() {
-        continuousMode = true
-        com.amrish.jarvis.voice.VoiceState.conversationActive = true
-        setStatus("CONTINUOUS CONVERSATION STARTING")
-        requestMicAndListen()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingConversation = true
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("asked_notif", false)) {
+            // The "listening" notification needs this on Android 13+; asked once, works without it too.
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked_notif", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 77)
+        }
+        continuousMode = false
+        speechRecognizer?.cancel()
+        try {
+            startForegroundService(this, Intent(this, com.amrish.jarvis.voice.ConversationService::class.java))
+            setStatus("CONVERSATION ON — SPEAK ANYTIME")
+            transcript.text = "Keeps listening even in other apps. Say \"stop\" or \"bas\" to end, or use the notification."
+        } catch (e: Exception) {
+            setStatus("Could not start conversation: ${e.message ?: "system restriction"}")
+        }
+    }
+
+    private var pendingConversation = false
+
+    private fun attachConversationHooks() {
+        com.amrish.jarvis.voice.ConversationService.onStatus = { s -> runOnUiThread { if (!isFinishing) setStatus(s) } }
+        com.amrish.jarvis.voice.ConversationService.heard = { s -> runOnUiThread { if (!isFinishing) transcript.text = "You: $s" } }
     }
 
     private fun stopConversation() {
         AgentRunner.stop()
+        stopService(Intent(this, com.amrish.jarvis.voice.ConversationService::class.java))
         continuousMode = false
         com.amrish.jarvis.voice.VoiceState.conversationActive = false
         restartPending = false
@@ -852,6 +902,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun sendCommand(text: String) {
+        // The mic sometimes hears Control X's own reply ("Opening YouTube"): never run that again.
+        if (AgentRunner.isOwnVoice(text)) { setStatus("READY"); scheduleNextListening(); return }
         if (handleLocalAutomation(text)) return
 
         val isTask = Regex("(?i)whatsapp|youtube|message|msg|call|alarm|timer|torch|sms|maps|bhej|chala|play|lagao|band|on kar|off kar").containsMatchIn(text)
@@ -1086,6 +1138,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
+        AgentRunner.noteSpoken(text.take(500))
         if (!continuousMode) {
             tts?.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
             return
@@ -1129,8 +1182,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         AgentRunner.listener = null
+        com.amrish.jarvis.voice.ConversationService.onStatus = null
+        com.amrish.jarvis.voice.ConversationService.heard = null
         continuousMode = false
-        com.amrish.jarvis.voice.VoiceState.conversationActive = false
         restartPending = false
         speechRecognizer?.destroy()
         tts?.stop()

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
 // Cloudflare Workers provide crypto.subtle.timingSafeEqual; Node does not.
 if (!crypto.subtle.timingSafeEqual) crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const { default: worker,  validateAgentDecision, isRiskyLabel, agentStep } = await import("../worker.js");
+const { default: worker,  validateAgentDecision, isRiskyLabel, agentStep, repeatsSuccess } = await import("../worker.js");
 
 const ok = (d, screen = "") => validateAgentDecision(d, screen);
 const bad = (d, screen = "") => assert.throws(() => validateAgentDecision(d, screen));
@@ -37,7 +37,7 @@ assert.equal((await call("/v1/agent/step", { goal: "x" }, "wrong")).status, 401)
 assert.equal((await call("/v1/agent/step", { goal: "" })).status, 422);
 assert.equal((await call("/v1/task", { text: "x" })).status, 404);
 const h = await worker.fetch(new Request("https://x/health"), env);
-assert.equal((await h.json()).version, 4);
+assert.equal((await h.json()).version, 5);
 
 // agent with a mocked provider
 const realFetch = globalThis.fetch;
@@ -76,6 +76,21 @@ globalThis.fetch = async (url) => String(url).includes("generativelanguage")
   : new Response(JSON.stringify({ choices: [{ message: { content: '{"speech_reply":"Back","action":"global_action","params":{"global_type":"BACK"},"done":false}' } }] }), { status: 200 });
 const f = await agentStep({ goal: "x", steps: [], screen: "", screenshot: shot }, { GEMINI_API_KEY: "g", GROQ_API_KEY: "k" });
 assert.equal(f.action, "global_action"); assert.equal(f.provider, "groq");
+
+// v5: never open the same app twice; experience notes reach the AI; bad experience field rejected
+assert.ok(repeatsSuccess([{ action: "launch_app", params: { app_name: "YouTube" }, ok: true }], "launch_app", { app_name: "YouTube" }));
+assert.ok(!repeatsSuccess([{ action: "launch_app", params: { app_name: "YouTube" }, ok: false }], "launch_app", { app_name: "YouTube" }));
+assert.ok(!repeatsSuccess([{ action: "click", params: { index: 2 }, ok: true }], "click", { index: 2 }));
+let prompt = "";
+globalThis.fetch = async (url, init) => {
+  prompt = JSON.parse(init.body).messages.map(m => m.content).join("\n");
+  return new Response(JSON.stringify({ choices: [{ message: { content: '{"speech_reply":"YouTube khol raha hoon","action":"launch_app","params":{"app_name":"YouTube"},"done":false}' } }] }), { status: 200 });
+};
+const again = await agentStep({ goal: "youtube kholo", steps: [{ action: "launch_app", params: { app_name: "YouTube" }, ok: true }], screen: "x", experience: '- "youtube kholo" WORKED: launch_app{app_name:YouTube}' }, { GROQ_API_KEY: "k" });
+assert.equal(again.action, "none"); assert.equal(again.done, true);
+assert.ok(prompt.includes("Past experience") && prompt.includes("never turn on TalkBack"));
+assert.equal((await call("/v1/agent/step", { goal: "x", experience: 5 })).status, 422);
+assert.equal((await call("/v1/agent/step", { goal: "x", experience: "y".repeat(1600) })).status, 422);
 
 globalThis.fetch = realFetch;
 console.log("worker tests passed");
