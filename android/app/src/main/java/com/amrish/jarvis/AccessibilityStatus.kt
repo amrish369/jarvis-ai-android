@@ -23,7 +23,8 @@ object AccessibilityStatus {
     /** How long an enabled-but-unbound service is shown as CONNECTING before it counts as DISCONNECTED. */
     const val CONNECT_GRACE_MS = 10_000L
 
-    private val main = Handler(Looper.getMainLooper())
+    // Lazy: the pure helpers below are unit-tested on the JVM, where Looper is not available.
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private val listeners = CopyOnWriteArraySet<(ControlState) -> Unit>()
     @Volatile private var pendingSince = 0L
     @Volatile private var lastState: ControlState? = null
