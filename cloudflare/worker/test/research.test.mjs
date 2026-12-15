@@ -46,8 +46,8 @@ test("verification levels", () => {
 test("govt mode reads official page first, uses Hinglish structure and adds a verified footer", async () => {
   const prev = globalThis.fetch;
   const seen = mockFetch({
-    results: q => q.includes("site:") ? [["https://ssc.gov.in/notice", "SSC notice"], ["https://ssc.gov.in/cgl.pdf", "CGL PDF"]] : [["https://sarkariresult.com/ssc", "Blog"], ["https://ssc.gov.in/notice", "SSC notice"]],
-    pages: { "https://ssc.gov.in/notice": () => page("CGL 2026 last date 30 June"), "https://sarkariresult.com/ssc": () => page("blog copy") }
+    results: q => q.includes("site:") ? [["https://ssc.gov.in/notice", "SSC CGL notice"], ["https://ssc.gov.in/cgl-2026.pdf", "SSC CGL 2026 PDF"]] : [["https://sarkariresult.com/ssc", "Blog"], ["https://ssc.gov.in/notice", "SSC notice"]],
+    pages: { "https://ssc.gov.in/notice": () => page("SSC CGL 2026 last date 30 June"), "https://sarkariresult.com/ssc": () => page("SSC CGL 2026 blog copy") }
   });
   try {
     const r = await call({ query: "SSC CGL 2026 vacancy last date", language: "hi-IN" });
@@ -55,10 +55,10 @@ test("govt mode reads official page first, uses Hinglish structure and adds a ve
     assert.equal(r.body.mode, "govt_jobs");
     assert.equal(r.body.verification.level, "official_page_read");
     assert.equal(r.body.sources[0].url, "https://ssc.gov.in/notice");
-    assert.ok(r.body.answer.includes("✅ Official source padha gaya: ssc.gov.in"));
+    assert.ok(r.body.answer.includes("✅ Official site padhi gayi: ssc.gov.in"));
     assert.ok(seen.ddg.some(u => u.includes("site:gov.in")) && seen.ddg.some(u => u.includes("site:nic.in")));
     const sys = seen.groqBodies[0].messages[0].content;
-    assert.ok(sys.includes("Hinglish") && sys.includes("Never invent dates"));
+    assert.ok(sys.includes("Hinglish") && sys.includes("never Devanagari") && sys.includes("Never invent dates"));
     const user = seen.groqBodies[0].messages.at(-1).content;
     assert.ok(user.indexOf("[OFFICIAL]") < user.indexOf("[UNOFFICIAL]"));
     // the PDF was found but not read; it is listed, not claimed as read
@@ -68,7 +68,7 @@ test("govt mode reads official page first, uses Hinglish structure and adds a ve
 
 test("govt mode with only unofficial sources is marked not verified", async () => {
   const prev = globalThis.fetch;
-  mockFetch({ results: () => [["https://sarkariresult.com/up", "Blog"]], pages: { "https://sarkariresult.com/up": () => page("UP police 2026") } });
+  mockFetch({ results: () => [["https://sarkariresult.com/up", "Blog"]], pages: { "https://sarkariresult.com/up": () => page("UP police bharti 2026") } });
   try {
     const r = await call({ query: "UP police bharti 2026", language: "en-IN" });
     assert.equal(r.status, 200); assert.equal(r.body.verification.level, "unverified");
@@ -102,4 +102,24 @@ test("general questions keep the old behaviour and shape", async () => {
     assert.deepEqual(r.body.steps_completed, ["web_search", "read_pages", "compare_sources", "generate_answer"]);
     assert.equal((await call({ query: "x y", mode: "bad" })).status, 422);
   } finally { globalThis.fetch = prev; }
+});
+
+test("an unrelated official page is not counted as verification", async () => {
+  const prev = globalThis.fetch;
+  mockFetch({
+    results: () => [["https://ctet.nic.in/", "CTET"], ["https://sarkariresult.com/cgl", "SSC CGL 2026"]],
+    pages: { "https://ctet.nic.in/": () => page("Central Teacher Eligibility Test information bulletin"), "https://sarkariresult.com/cgl": () => page("SSC CGL 2026 dates") }
+  });
+  try {
+    const r = await call({ query: "SSC CGL 2026 notification", language: "hi-IN" });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.sources.map(s => s.url), ["https://sarkariresult.com/cgl"]);
+    assert.equal(r.body.verification.level, "unverified");
+    assert.ok(!r.body.answer.includes("✅") && r.body.answer.includes("⚠️"));
+  } finally { globalThis.fetch = prev; }
+});
+test("key terms keep exam words and drop generic ones", () => {
+  assert.deepEqual(W.keyTerms("SSC CGL 2026 notification eligibility last date"), ["ssc", "cgl", "2026"]);
+  assert.ok(W.isRelevant("Staff Selection Commission SSC CGL exam", ["ssc", "cgl", "2026"]));
+  assert.ok(!W.isRelevant("CTET bulletin", ["ssc", "cgl", "2026"]));
 });
