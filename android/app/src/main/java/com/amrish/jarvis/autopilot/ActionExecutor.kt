@@ -65,7 +65,7 @@ class ActionExecutor(private val app: Context) {
             "long_press" -> service?.let { if (it.longPressIndex(p.optInt("index", -1))) null else "Long press failed" } ?: NO_SERVICE
             "type_text" -> service?.let {
                 val idx = if (p.has("index")) p.optInt("index") else null
-                if (it.typeText(p.optString("input_text"), idx)) null else "No text field found"
+                if (it.typeText(p.optString("input_text"), idx)) null else "No usable text field (password fields are typed by the owner)"
             } ?: NO_SERVICE
             "scroll" -> service?.let {
                 val idx = if (p.has("index")) p.optInt("index") else null

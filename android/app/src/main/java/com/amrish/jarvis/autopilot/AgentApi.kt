@@ -38,7 +38,7 @@ class AgentApi {
                             429 -> "Bahut zyada requests, thoda ruko (HTTP 429)"
                             else -> "Server error HTTP ${it.code}"
                         }
-                        callback(Result.failure(IllegalStateException(reason)))
+                        callback(Result.failure(AgentHttpException(it.code, reason)))
                         return
                     }
                     try { callback(Result.success(JSONObject(text))) } catch (e: Exception) { callback(Result.failure(e)) }

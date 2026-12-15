@@ -18,16 +18,8 @@ data class AgentAction(
             "wait", "torch", "volume", "open_settings", "media", "none"
         )
 
-        private val riskyWords = listOf(
-            "send", "bhej", "pay", "buy", "order", "purchase", "checkout", "delete", "remove",
-            "uninstall", "install", "post", "publish", "submit", "confirm", "transfer", "book",
-            "subscribe", "share", "reply", "call", "logout", "log out", "sign out", "reset", "erase"
-        )
-
-        fun isRiskyLabel(label: String): Boolean {
-            val l = label.lowercase()
-            return riskyWords.any { l.contains(it) }
-        }
+        /** Kept for callers; the rule itself lives in [ConfirmationPolicy]. */
+        fun isRiskyLabel(label: String): Boolean = ConfirmationPolicy.isRiskyLabel(label)
 
         fun parse(json: JSONObject): AgentAction {
             val action = json.optString("action", "none")
