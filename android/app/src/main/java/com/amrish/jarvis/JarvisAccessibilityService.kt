@@ -83,7 +83,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         val text = node.text?.toString()?.trim()?.replace("\n", " ").orEmpty()
         val desc = node.contentDescription?.toString()?.trim()?.replace("\n", " ").orEmpty()
         val hint = if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText?.toString()?.trim().orEmpty() else ""
-        val label = listOf(text, desc, hint).firstOrNull { it.isNotBlank() }.orEmpty().take(80)
+        // Password fields: never read their content, only say that one exists.
+        val label = if (node.isPassword) "[password field — owner types it]"
+            else listOf(text, desc, hint).firstOrNull { it.isNotBlank() }.orEmpty().take(80)
         val role = when {
             node.isEditable -> "input"
             node.isCheckable -> if (node.isChecked) "toggle(on)" else "toggle(off)"
@@ -159,6 +161,8 @@ class JarvisAccessibilityService : AccessibilityService() {
             ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
             ?: firstEditable(root, 0)
             ?: return false
+        // The agent never types into password fields; credentials stay with the owner.
+        if (field.isPassword) return false
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply {

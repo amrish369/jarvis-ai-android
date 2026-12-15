@@ -96,6 +96,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         buildUi()
         AgentRunner.init(this)
         attachAgentListener()
+        offerResumeIfAny()
         appUpdater = AppUpdater(this)
         refreshAccessibilityStatus()
     }
@@ -820,7 +821,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun startAgent(goal: String) {
         agentLog.clear()
         val prefs = getSharedPreferences("control_x_agent", MODE_PRIVATE)
-        val missing = listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE).filter {
+        val wanted = mutableListOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+        if (android.os.Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
+        val missing = wanted.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty() && !prefs.getBoolean("asked_agent_permissions", false)) {
@@ -833,6 +836,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setStatus("Enable Control X in Accessibility for screen control")
         }
         AgentRunner.start(goal, language)
+    }
+
+    /** After a crash or network pause: ask, never resume automatically. */
+    private fun offerResumeIfAny() {
+        if (AgentRunner.running) return
+        val cp = AgentRunner.resumable() ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Unfinished task")
+            .setMessage("\"${cp.goal.take(160)}\"\n\n${cp.stepCount} steps were done. The screen may have changed, " +
+                "so Control X will look again before doing anything. Resume?")
+            .setNegativeButton("Discard") { _, _ -> AgentRunner.discardResumable() }
+            .setPositiveButton("Resume") { _, _ -> AgentRunner.resume(cp) }
+            .show()
     }
 
     private fun attachAgentListener() {
