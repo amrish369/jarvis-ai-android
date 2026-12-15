@@ -31,7 +31,7 @@ jobs:
           fail=0
           check() { # name expected_status path body
             code=$(curl -s -o /tmp/r.json -w '%{http_code}' -X POST "$URL$3" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$4" --max-time 40)
-            summary=$(python3 -c "import json;d=json.load(open('/tmp/r.json'));print({k:d.get(k) for k in ('action','provider','pages_read','detail') if k in d}, 'plan_steps=%s'%len(d['plan']) if 'plan' in d else '')" 2>/dev/null)
+            summary=$(python3 -c "import json;d=json.load(open('/tmp/r.json'));print({k:d.get(k) for k in ('action','provider','pages_read','detail','mode','stage') if k in d}, 'plan_steps=%s'%len(d['plan']) if 'plan' in d else '', 'verification=%s %s'%(d['verification']['level'],[o['host'] for o in d['verification']['official_sources']]) if 'verification' in d else '', 'sources=%s'%[s['url'][:80] for s in d.get('sources',[])][:5] if 'verification' in d else '', '\\nANSWER: '+d['answer'][-1400:] if 'verification' in d else '')" 2>/dev/null)
             echo "$1: HTTP $code $summary"
             [ "$code" = "$2" ] || fail=1
           }
@@ -39,5 +39,6 @@ jobs:
           check "command" 200 /v1/command '{"text":"YouTube kholo","language":"hi-IN"}'
           check "plan" 200 /v1/plan '{"text":"Settings kholo aur Wi-Fi par jao","language":"hi-IN"}'
           check "research" 200 /v1/research '{"query":"India capital city","language":"en-IN"}'
+          check "govt jobs" 200 /v1/research '{"query":"SSC CGL 2026 notification eligibility last date","language":"hi-IN"}'
           check "bad input" 422 /v1/command '{"text":""}'
           exit $fail

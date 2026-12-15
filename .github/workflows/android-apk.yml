@@ -45,7 +45,7 @@ jobs:
           node-version: '22'
       - name: Cloudflare Worker tests
         run: |
-          node --test cloudflare/worker/test/worker.test.mjs
+          node --test cloudflare/worker/test/worker.test.mjs cloudflare/worker/test/research.test.mjs
           node cloudflare/worker/test/agent.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
