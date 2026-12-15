@@ -26,7 +26,7 @@ object AgentRunner {
         fun onRunningChanged(running: Boolean)
     }
 
-    private const val MAX_STEPS = 20
+    private const val MAX_STEPS = 25
     private val main = Handler(Looper.getMainLooper())
     private val api = AgentApi()
     private var executor: ActionExecutor? = null
@@ -43,6 +43,8 @@ object AgentRunner {
     private var language = "hi-IN"
     private var steps = JSONArray()
     private var serverRetries = 0
+    /** The agent's plan / progress notes; sent back every step so it remembers what is done (Mobile-Agent-v2 style). */
+    private var notepad = ""
     @Volatile private var lastSpoken = ""
     @Volatile private var lastSpokenAt = 0L
 
@@ -82,6 +84,7 @@ object AgentRunner {
         runId++
         goal = text
         steps = JSONArray()
+        notepad = ""
         listener?.onRunningChanged(true)
         log("You: $text")
         JarvisAccessibilityService.instance?.showStopButton { stop() }
@@ -159,7 +162,8 @@ object AgentRunner {
         if (screen.contains("Financial app is open") || screen.contains("Foreground is Control X itself")) return false
         if (elements < 8) return true
         val last = if (steps.length() > 0) steps.optJSONObject(steps.length() - 1) else null
-        if (last != null && (!last.optBoolean("ok", true) || last.optString("action") == "tap_point")) return true
+        if (last != null && (!last.optBoolean("ok", true) || last.optString("action") == "tap_point" ||
+                (last.has("screen_changed") && !last.optBoolean("screen_changed")))) return true
         return VISION_WORDS.containsMatchIn(goal)
     }
 
@@ -180,17 +184,26 @@ object AgentRunner {
     }
 
     private fun askServer(id: Int, screen: String, fg: String, screenshot: String?) {
-        api.agentStep(goal, language, steps, screen, fg, screenshot, LearningStore.hintsFor(goal)) { result ->
+        api.agentStep(goal, language, steps, screen, fg, screenshot, LearningStore.hintsFor(goal), notepad) { result ->
             main.post {
                 if (cancelled || id != runId) return@post
-                result.onSuccess { serverRetries = 0; handle(id, it) }
+                result.onSuccess {
+                    serverRetries = 0
+                    if (it.notepad.isNotBlank()) notepad = it.notepad
+                    if (it.thought.isNotBlank()) log("💭 ${it.thought}")
+                    handle(id, it)
+                }
                     .onFailure {
                         val msg = it.message ?: "unknown error"
-                        // Network blips and busy AI providers are common: retry twice before giving up.
-                        if (serverRetries < 2 && !msg.contains("401")) {
+                        // Free AI limits refill within a minute: wait longer for "busy" than for a network blip.
+                        val busy = msg.contains("429") || msg.contains("503")
+                        val maxRetries = if (busy) 3 else 2
+                        if (serverRetries < maxRetries && !msg.contains("401")) {
                             serverRetries++
-                            status("RETRYING… (${serverRetries})")
-                            main.postDelayed({ askServer(id, screen, fg, screenshot) }, 1500L * serverRetries)
+                            val wait = if (busy) 10_000L * serverRetries else 1500L * serverRetries
+                            status(if (busy) "AI BUSY, WAITING ${wait / 1000}s… (${serverRetries}/$maxRetries)" else "RETRYING… (${serverRetries})")
+                            if (busy && serverRetries == 1) speak(if (language == "en-IN") "One moment." else "Ek second.")
+                            main.postDelayed({ askServer(id, screen, fg, screenshot) }, wait)
                             return@post
                         }
                         log("Error: $msg")
@@ -278,6 +291,7 @@ object AgentRunner {
                 main.postDelayed({ nextStep(id) }, a.params.optInt("seconds", 2).coerceIn(1, 10) * 1000L)
             }
             else -> {
+                val before = JarvisAccessibilityService.instance?.screenSignature()
                 val error = executor?.execute(a.action, a.params) ?: "Not initialised"
                 record(a, error == null, error)
                 if (error != null) log("✗ $error")
@@ -287,17 +301,41 @@ object AgentRunner {
                 // A plain "open X" goal is complete as soon as the app opened.
                 val openOnly = a.action == "launch_app" && QuickCommand.openAppName(goal) != null
                 if ((a.done || openOnly) && error == null) { finish("DONE"); return }
-                main.postDelayed({ nextStep(id) }, settleDelay(a.action))
+                if (error != null || before == null) { main.postDelayed({ nextStep(id) }, 400L); return }
+                awaitSettled(id, before, settleDelay(a.action))
             }
         }
     }
 
-    /** Time for the next screen to load before reading it. */
+    /** Minimum time for the next screen to start loading before it is read. */
     private fun settleDelay(action: String): Long = when (action) {
-        "launch_app", "open_url", "web_search", "youtube", "maps", "whatsapp", "compose_sms", "open_settings", "call", "open_dialer" -> 2500L
-        "click", "click_text", "long_press", "tap_point", "global_action" -> 1500L
-        "scroll", "type_text" -> 900L
-        else -> 600L
+        "launch_app", "open_url", "web_search", "youtube", "maps", "whatsapp", "compose_sms", "open_settings", "call", "open_dialer" -> 1500L
+        "click", "click_text", "long_press", "tap_point", "global_action" -> 700L
+        "scroll", "type_text" -> 500L
+        else -> 400L
+    }
+
+    /**
+     * Waits until the screen stops changing (two equal reads 400 ms apart, at most ~5 s), then notes on the
+     * last step whether the action changed the screen at all. "Screen unchanged" tells the AI the tap
+     * probably missed, so it tries another way instead of repeating it (reflection).
+     */
+    private fun awaitSettled(id: Int, before: String, minDelay: Long) {
+        val started = System.currentTimeMillis()
+        var last: String? = null
+        fun poll() {
+            if (cancelled || id != runId) return
+            val now = JarvisAccessibilityService.instance?.screenSignature() ?: "none"
+            val stable = now == last
+            if (stable || System.currentTimeMillis() - started > 5000) {
+                steps.optJSONObject(steps.length() - 1)?.put("screen_changed", now != before)
+                nextStep(id)
+                return
+            }
+            last = now
+            main.postDelayed({ poll() }, 400L)
+        }
+        main.postDelayed({ poll() }, minDelay)
     }
 
     /** Never let the agent switch on TalkBack or wander into Accessibility settings when Control X is already on. */
@@ -317,8 +355,14 @@ object AgentRunner {
         return null
     }
 
+    private val TAPS = setOf("click", "click_text", "tap_point", "long_press")
+
     private fun guardSteps(): List<LoopGuard.Step> = (0 until steps.length()).mapNotNull { i ->
-        steps.optJSONObject(i)?.let { LoopGuard.Step(it.optString("action"), it.optJSONObject("params")?.toString() ?: "{}", it.optBoolean("ok")) }
+        steps.optJSONObject(i)?.let {
+            val action = it.optString("action")
+            val missed = action in TAPS && it.has("screen_changed") && !it.optBoolean("screen_changed")
+            LoopGuard.Step(action, it.optJSONObject("params")?.toString() ?: "{}", it.optBoolean("ok") && !missed)
+        }
     }
 
     /** Short "what was done" line saved for learning, e.g. `whatsapp{...} → click "Send"`. */

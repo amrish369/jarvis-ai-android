@@ -8,7 +8,11 @@ data class AgentAction(
     val action: String,
     val params: JSONObject,
     val done: Boolean,
-    val requiresConfirmation: Boolean
+    val requiresConfirmation: Boolean,
+    /** The agent's own plan/progress notes, given back to it next step (Worker v6+). */
+    val notepad: String = "",
+    /** One-line reasoning, shown in the log only. */
+    val thought: String = ""
 ) {
     companion object {
         val allowedActions = setOf(
@@ -37,7 +41,9 @@ data class AgentAction(
                 action = action,
                 params = json.optJSONObject("params") ?: JSONObject(),
                 done = json.optBoolean("done", action == "none") || action == "none",
-                requiresConfirmation = json.optBoolean("requires_confirmation", false)
+                requiresConfirmation = json.optBoolean("requires_confirmation", false),
+                notepad = json.optString("notepad").take(800),
+                thought = json.optString("thought").take(300)
             )
         }
     }
