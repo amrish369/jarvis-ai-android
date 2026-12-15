@@ -1,5 +1,6 @@
 package com.amrish.jarvis.autopilot
 
+import com.amrish.jarvis.AccessibilityStatus
 import com.amrish.jarvis.AppCatalog
 import com.amrish.jarvis.JarvisAccessibilityService
 import com.amrish.jarvis.security.ActionPolicy
@@ -60,19 +61,19 @@ class ActionExecutor(private val app: Context) {
                 if (pkg != null) i.setPackage(pkg)
                 start(i)
             }
-            "click" -> service?.let { if (it.clickIndex(p.optInt("index", -1))) null else "Could not click element ${p.optInt("index")}" } ?: NO_SERVICE
-            "click_text" -> service?.let { if (it.clickText(p.optString("target_text"))) null else "Text not found on screen: ${p.optString("target_text")}" } ?: NO_SERVICE
-            "tap_point" -> service?.let { if (it.tapNormalized(p.optInt("x", -1), p.optInt("y", -1))) null else "Could not tap that point" } ?: NO_SERVICE
-            "long_press" -> service?.let { if (it.longPressIndex(p.optInt("index", -1))) null else "Long press failed" } ?: NO_SERVICE
+            "click" -> service?.let { if (it.clickIndex(p.optInt("index", -1))) null else "Could not click element ${p.optInt("index")}" } ?: noService()
+            "click_text" -> service?.let { if (it.clickText(p.optString("target_text"))) null else "Text not found on screen: ${p.optString("target_text")}" } ?: noService()
+            "tap_point" -> service?.let { if (it.tapNormalized(p.optInt("x", -1), p.optInt("y", -1))) null else "Could not tap that point" } ?: noService()
+            "long_press" -> service?.let { if (it.longPressIndex(p.optInt("index", -1))) null else "Long press failed" } ?: noService()
             "type_text" -> service?.let {
                 val idx = if (p.has("index")) p.optInt("index") else null
                 if (it.typeText(p.optString("input_text"), idx)) null else "No text field found"
-            } ?: NO_SERVICE
+            } ?: noService()
             "scroll" -> service?.let {
                 val idx = if (p.has("index")) p.optInt("index") else null
                 if (it.scroll(p.optString("direction"), idx)) null else "Scroll failed"
-            } ?: NO_SERVICE
-            "global_action" -> service?.let { if (it.global(p.optString("global_type"))) null else "Global action failed" } ?: NO_SERVICE
+            } ?: noService()
+            "global_action" -> service?.let { if (it.global(p.optString("global_type"))) null else "Global action failed" } ?: noService()
             "torch" -> torch(p.optString("state") == "on")
             "volume" -> volume(p.optString("direction"))
             "media" -> media(p.optString("command"))
@@ -85,6 +86,9 @@ class ActionExecutor(private val app: Context) {
         "Error: ${e.message?.take(120) ?: e.javaClass.simpleName}"
     }
     }
+
+    /** Exact reason a screen action cannot run: off, still connecting, or enabled-but-not-connected. */
+    private fun noService(): String = AccessibilityStatus.unavailableMessage(AccessibilityStatus.current(app))
 
     private fun start(intent: Intent): String? {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -182,6 +186,8 @@ class ActionExecutor(private val app: Context) {
     }
 
     companion object {
+        /** Screen actions that need the live accessibility service. */
+        val SCREEN_ACTIONS = setOf("click", "click_text", "tap_point", "long_press", "type_text", "scroll", "global_action")
         const val NO_SERVICE = "Phone control is off. Enable Control X in Accessibility settings."
     }
 }

@@ -1,11 +1,14 @@
 package com.amrish.jarvis.autopilot
 
+import com.amrish.jarvis.AccessibilityStatus
 import com.amrish.jarvis.AppCatalog
+import com.amrish.jarvis.ControlState
 import com.amrish.jarvis.JarvisAccessibilityService
 import com.amrish.jarvis.Prefs
 import com.amrish.jarvis.learning.LearningStore
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -15,8 +18,9 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * The agent loop: ask the server for one action, run it, wait for the screen to settle,
- * read the screen, and repeat until the goal is done, the user stops it, or 20 steps pass.
+ * The one agent loop: Plan → Execute → Observe → Verify → Recover.
+ * Ask the server for one action, run it, wait for the screen to settle, read a fresh screen, and repeat until
+ * the goal is done (and, for "play" goals, playback is verified), the user stops it, or the step limit is hit.
  * Lives outside the Activity so it keeps working while other apps are in front.
  */
 object AgentRunner {
@@ -45,6 +49,18 @@ object AgentRunner {
     private var serverRetries = 0
     /** The agent's plan / progress notes; sent back every step so it remembers what is done (Mobile-Agent-v2 style). */
     private var notepad = ""
+    /** The user asked for something to play: a search alone never completes the task. */
+    private var playback = false
+    private var musicAtStart = false
+    private var recoveries = 0
+    private val triedResults = mutableSetOf<String>()
+    /** Reply held back until playback is verified, so Control X never says "playing" when it is not. */
+    private var pendingReply = ""
+    /** Sequence number of the request in flight; stale or duplicate responses are ignored. */
+    private var askSeq = 0
+    private const val MAX_RECOVERIES = 3
+    private const val VERIFY_POLLS = 4
+    private const val CONNECT_WAIT_MS = 4_000L
     @Volatile private var lastSpoken = ""
     @Volatile private var lastSpokenAt = 0L
 
@@ -85,6 +101,11 @@ object AgentRunner {
         goal = text
         steps = JSONArray()
         notepad = ""
+        playback = PlaybackCheck.wantsPlayback(text)
+        musicAtStart = musicActive()
+        recoveries = 0
+        triedResults.clear()
+        pendingReply = ""
         listener?.onRunningChanged(true)
         log("You: $text")
         JarvisAccessibilityService.instance?.showStopButton { stop() }
@@ -128,11 +149,11 @@ object AgentRunner {
         listener?.onRunningChanged(false)
     }
 
-    private fun nextStep(id: Int) {
+    private fun nextStep(id: Int, waitedForService: Boolean = false) {
         if (cancelled || id != runId) return
         if (steps.length() >= MAX_STEPS) { speak("Bahut steps ho gaye, ruk raha hoon."); finish("STEP LIMIT"); return }
         when (LoopGuard.check(guardSteps())) {
-            LoopGuard.Verdict.DONE_REPEATED -> { finish("DONE"); return }
+            LoopGuard.Verdict.DONE_REPEATED -> { if (playback) verifyPlayback(id, "") else finish("DONE"); return }
             LoopGuard.Verdict.STUCK -> {
                 speak(if (language == "en-IN") "I'm stuck on this, stopping." else "Ye nahi ho pa raha, ruk raha hoon.")
                 finish("STUCK"); return
@@ -140,6 +161,18 @@ object AgentRunner {
             LoopGuard.Verdict.CONTINUE -> Unit
         }
         val service = JarvisAccessibilityService.instance
+        if (service == null && !waitedForService && AccessibilityStatus.current(appContext) == ControlState.CONNECTING) {
+            // Enabled in Settings but Android is still binding it: wait instead of reporting "off".
+            status("PHONE CONTROL CONNECTING…")
+            AccessibilityStatus.awaitService(appContext, AccessibilityStatus.CONNECT_GRACE_MS, { cancelled || id != runId }) {
+                nextStep(id, waitedForService = true)
+            }
+            return
+        }
+        // A video started playing after the last action: verify and finish instead of doing more.
+        if (playback && steps.length() > 0 && service != null && playbackState(service) == PlaybackCheck.Result.PLAYING) {
+            verifyPlayback(id, ""); return
+        }
         val fg = service?.foregroundPackage().orEmpty()
         val screen = screenFor(service, fg)
         status("THINKING… (step ${steps.length() + 1})")
@@ -177,16 +210,22 @@ object AgentRunner {
      * offered as something to tap.
      */
     private fun screenFor(service: JarvisAccessibilityService?, fg: String): String {
+        if (service == null) {
+            val state = AccessibilityStatus.current(appContext)
+            if (state == ControlState.DISCONNECTED) return "Control X accessibility service: enabled by the user but not connected right now. Only direct actions (launch_app, youtube, whatsapp, set_alarm, web_search...) work. Do not open settings."
+        }
         if (service == null) return "Control X accessibility service: OFF. Only direct actions (launch_app, youtube, whatsapp, set_alarm, web_search...) work. Do not open settings to fix this; the user enables it."
         val header = "Control X accessibility service: ON and working. Never open Accessibility settings and never touch TalkBack or other screen readers."
         if (fg == appContext.packageName) return "$header\nForeground is Control X itself (the assistant). Its buttons are not part of the task. Use a direct action such as launch_app."
         return header + "\n" + service.describeScreen()
     }
 
-    private fun askServer(id: Int, screen: String, fg: String, screenshot: String?) {
-        api.agentStep(goal, language, steps, screen, fg, screenshot, LearningStore.hintsFor(goal), notepad) { result ->
+    private fun askServer(id: Int, screen: String, fg: String, screenshot: String?, retrySeq: Int? = null) {
+        val seq = retrySeq ?: ++askSeq
+        val state = JSONObject().put("playback_required", playback)
+        api.agentStep(goal, language, steps, screen, fg, screenshot, LearningStore.hintsFor(goal), notepad, state) { result ->
             main.post {
-                if (cancelled || id != runId) return@post
+                if (cancelled || id != runId || seq != askSeq) return@post
                 result.onSuccess {
                     serverRetries = 0
                     if (it.notepad.isNotBlank()) notepad = it.notepad
@@ -203,7 +242,7 @@ object AgentRunner {
                             val wait = if (busy) 10_000L * serverRetries else 1500L * serverRetries
                             status(if (busy) "AI BUSY, WAITING ${wait / 1000}s… (${serverRetries}/$maxRetries)" else "RETRYING… (${serverRetries})")
                             if (busy && serverRetries == 1) speak(if (language == "en-IN") "One moment." else "Ek second.")
-                            main.postDelayed({ askServer(id, screen, fg, screenshot) }, wait)
+                            main.postDelayed({ askServer(id, screen, fg, screenshot, seq) }, wait)
                             return@post
                         }
                         log("Error: $msg")
@@ -217,14 +256,20 @@ object AgentRunner {
     private fun handle(id: Int, a: AgentAction) {
         if (a.action != "none" && LoopGuard.repeatsSuccess(guardSteps(), a.action, a.params.toString())) {
             // The AI asked to open the same thing again: the first time already worked.
-            finish("DONE"); return
+            // For "play" goals that is not the end: check whether a video actually plays.
+            if (playback) verifyPlayback(id, a.speechReply) else finish("DONE")
+            return
         }
-        if (a.speechReply.isNotBlank()) { log("Control X: ${a.speechReply}"); speak(a.speechReply) }
-        if (a.action == "none") { finish("DONE"); return }
+        val claimsDone = a.done || a.action == "none"
+        if (a.speechReply.isNotBlank()) {
+            if (playback && claimsDone) pendingReply = a.speechReply
+            else { log("Control X: ${a.speechReply}"); speak(a.speechReply) }
+        }
+        if (a.action == "none") { if (playback) verifyPlayback(id, a.speechReply) else finish("DONE"); return }
         log("→ ${a.action} ${a.params}")
 
         val service = JarvisAccessibilityService.instance
-        val blocked = blockedReason(a, service)
+        val blocked = blockedReason(a, service) ?: duplicateTap(a)
         if (blocked != null) {
             record(a, false, blocked)
             log("✗ $blocked")
@@ -270,7 +315,15 @@ object AgentRunner {
         }
     }
 
-    private fun run(id: Int, a: AgentAction) {
+    private fun run(id: Int, a: AgentAction, waitedForService: Boolean = false) {
+        if (cancelled || id != runId) return
+        if (a.action in ActionExecutor.SCREEN_ACTIONS && JarvisAccessibilityService.instance == null && !waitedForService &&
+            AccessibilityStatus.current(appContext) != ControlState.DISABLED) {
+            // Use the live service: wait briefly for it to (re)connect rather than failing at once.
+            status("PHONE CONTROL CONNECTING…")
+            AccessibilityStatus.awaitService(appContext, CONNECT_WAIT_MS, { cancelled || id != runId }) { run(id, a, true) }
+            return
+        }
         status("DOING: ${a.action}")
         when (a.action) {
             "research_web" -> {
@@ -300,9 +353,15 @@ object AgentRunner {
                 }
                 // A plain "open X" goal is complete as soon as the app opened.
                 val openOnly = a.action == "launch_app" && QuickCommand.openAppName(goal) != null
-                if ((a.done || openOnly) && error == null) { finish("DONE"); return }
-                if (error != null || before == null) { main.postDelayed({ nextStep(id) }, 400L); return }
-                awaitSettled(id, before, settleDelay(a.action))
+                // For "play" goals a YouTube search is only step one: go straight on to verify/select a result.
+                val claimsDone = (a.done || openOnly || (playback && a.action == "youtube")) && error == null
+                if (claimsDone && !playback) { finish("DONE"); return }
+                if (error != null) { main.postDelayed({ nextStep(id) }, 400L); return }
+                if (before == null) {
+                    main.postDelayed({ if (claimsDone) verifyPlayback(id, a.speechReply) else nextStep(id) }, if (claimsDone) 2500L else 400L)
+                    return
+                }
+                awaitSettled(id, before, settleDelay(a.action)) { if (claimsDone) verifyPlayback(id, a.speechReply) else nextStep(id) }
             }
         }
     }
@@ -320,7 +379,7 @@ object AgentRunner {
      * last step whether the action changed the screen at all. "Screen unchanged" tells the AI the tap
      * probably missed, so it tries another way instead of repeating it (reflection).
      */
-    private fun awaitSettled(id: Int, before: String, minDelay: Long) {
+    private fun awaitSettled(id: Int, before: String, minDelay: Long, then: () -> Unit = { nextStep(id) }) {
         val started = System.currentTimeMillis()
         var last: String? = null
         fun poll() {
@@ -329,13 +388,107 @@ object AgentRunner {
             val stable = now == last
             if (stable || System.currentTimeMillis() - started > 5000) {
                 steps.optJSONObject(steps.length() - 1)?.put("screen_changed", now != before)
-                nextStep(id)
+                then()
                 return
             }
             last = now
             main.postDelayed({ poll() }, 400L)
         }
         main.postDelayed({ poll() }, minDelay)
+    }
+
+    // ── verify & recover (playback goals) ──
+
+    private fun musicActive(): Boolean = try {
+        (appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager).isMusicActive
+    } catch (_: Exception) { false }
+
+    private fun playbackState(service: JarvisAccessibilityService?): PlaybackCheck.Result =
+        PlaybackCheck.classify(musicActive(), musicAtStart, service?.foregroundPackage().orEmpty(), service?.playerSignals().orEmpty())
+
+    /**
+     * Success is reported only after the video really plays (audio active or the player showing Pause).
+     * Polls a few times for loading delays; a paused player gets one Play key; otherwise it recovers.
+     */
+    private fun verifyPlayback(id: Int, reply: String, poll: Int = 0) {
+        if (cancelled || id != runId) return
+        status("CHECKING PLAYBACK… (${poll + 1}/$VERIFY_POLLS)")
+        val service = JarvisAccessibilityService.instance
+        val result = playbackState(service)
+        log("✓? playback: $result")
+        when (result) {
+            PlaybackCheck.Result.PLAYING -> {
+                recordCheck(true, null)
+                val msg = pendingReply.ifBlank { reply }.ifBlank { if (language == "en-IN") "Playing now." else "Chal raha hai." }
+                log("Control X: $msg"); speak(msg)
+                finish("DONE")
+            }
+            PlaybackCheck.Result.PLAYER_PAUSED -> {
+                if (poll == 1) executor?.execute("media", JSONObject().put("command", "play"))
+                if (poll < VERIFY_POLLS - 1) main.postDelayed({ verifyPlayback(id, reply, poll + 1) }, 1500L)
+                else recover(id, reply, result)
+            }
+            else -> {
+                // Results or the player may still be loading.
+                if (poll < 1) main.postDelayed({ verifyPlayback(id, reply, poll + 1) }, 1500L)
+                else recover(id, reply, result)
+            }
+        }
+    }
+
+    /** Bounded recovery: tap the best untried video result, else hand back to the AI with an exact hint. */
+    private fun recover(id: Int, reply: String, result: PlaybackCheck.Result) {
+        if (cancelled || id != runId) return
+        if (recoveries >= MAX_RECOVERIES) {
+            recordCheck(false, "Playback not verified after $MAX_RECOVERIES recoveries")
+            speak(if (language == "en-IN") "I opened YouTube but could not start the video." else "YouTube khol diya, par video start nahi ho paaya.")
+            finish("NOT VERIFIED")
+            return
+        }
+        recoveries++
+        status("RECOVERING… ($recoveries/$MAX_RECOVERIES)")
+        val service = JarvisAccessibilityService.instance
+        val fg = service?.foregroundPackage().orEmpty()
+        if (service != null && result == PlaybackCheck.Result.NOT_IN_PLAYER && fg.contains("youtube")) {
+            val before = service.screenSignature()
+            val tapped = service.clickBestVideoResult(lastQuery(), triedResults)
+            if (tapped != null) {
+                triedResults.add(tapped)
+                log("→ opening video: ${tapped.take(70)}")
+                steps.put(JSONObject().put("action", "click_text")
+                    .put("params", JSONObject().put("target_text", tapped.take(80)))
+                    .put("ok", true).put("result", "Control X opened this video result itself"))
+                awaitSettled(id, before, 1500L) { verifyPlayback(id, reply) }
+                return
+            }
+        }
+        val why = when (result) {
+            PlaybackCheck.Result.PLAYER_PAUSED -> "The video player is open but not playing: tap the Play button."
+            PlaybackCheck.Result.NOT_IN_PLAYER -> "Only search results are open: tap the most relevant video result (not an ad or Short)."
+            else -> "YouTube is not in front: open YouTube results for the song, then tap the best video."
+        }
+        recordCheck(false, "Playback NOT verified. $why The goal needs the video actually playing.")
+        main.postDelayed({ nextStep(id) }, 300L)
+    }
+
+    private fun recordCheck(ok: Boolean, error: String?) {
+        val s = JSONObject().put("action", "verify_playback").put("params", JSONObject()).put("ok", ok)
+        if (error != null) s.put("error", error.take(200))
+        steps.put(s)
+    }
+
+    private fun lastQuery(): String = (steps.length() - 1 downTo 0).firstNotNullOfOrNull { i ->
+        steps.optJSONObject(i)?.takeIf { it.optString("action") == "youtube" }?.optJSONObject("params")?.optString("query")?.takeIf { it.isNotBlank() }
+    } ?: PlaybackCheck.queryFrom(goal)
+
+    /** The same tap as the previous step, which did not change the screen, is refused (no double taps). */
+    private fun duplicateTap(a: AgentAction): String? {
+        if (a.action !in TAPS || steps.length() == 0) return null
+        val last = steps.optJSONObject(steps.length() - 1) ?: return null
+        val same = last.optString("action") == a.action && last.optJSONObject("params")?.toString() == a.params.toString()
+        return if (same && last.optBoolean("ok") && last.has("screen_changed") && !last.optBoolean("screen_changed"))
+            "Duplicate tap refused: the same tap just did nothing. Read the screen again and choose a different element."
+        else null
     }
 
     /** Never let the agent switch on TalkBack or wander into Accessibility settings when Control X is already on. */

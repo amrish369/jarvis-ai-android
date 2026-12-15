@@ -1,4 +1,5 @@
 // jarvis-ai-gateway — Cloudflare Worker used by the AMRISH AI Android app.
+// v7 (2026-12-15): play goals need verified playback (youtube = search only, never done; repeat != done).
 // v6 (2026-12-15). Agent: Gemini-first model chain with 429 cool-down, notepad plan memory, reflection on
 // screen changes, verify-before-done rules, 503 + Retry-After when every model is busy.
 // v5: experience hints, repeat guard. v4: v3 + screen vision for /v1/agent/step (optional screenshot -> Gemini, new tap_point action).
@@ -366,7 +367,7 @@ Actions and params:
 - launch_app {app_name}: open an installed app by name
 - open_url {url}: open an https link
 - web_search {query}: open Google results in the browser
-- youtube {query}: search/play on YouTube
+- youtube {query}: opens YouTube SEARCH RESULTS for the query. It does NOT start a video by itself.
 - maps {query, navigate?}: show place or start navigation
 - research_web {query}: look up current facts/news/prices and get a spoken answer (use for questions, not for opening things)
 - set_alarm {hour 0-23, minute, label?}; set_timer {seconds, label?}
@@ -384,6 +385,10 @@ Actions and params:
 
 Rules:
 - Prefer direct actions (youtube, whatsapp, set_alarm, maps...) over tapping through apps.
+- PLAY goals (play / chalao / bajao / sunao a song or video; "Playback required: yes"): 1) youtube {query} once,
+  2) when results show, click the most relevant video result (title matches the request; skip ads, Sponsored, Shorts, mixes),
+  3) on the player screen check it plays (Pause button shown); if paused tap Play, if an ad shows wait or tap Skip ad.
+  Never set done=true on youtube or web_search for a play goal: done only when the video player is open and playing.
 - Use element indices from the CURRENT screen only; never invent indices or coordinates.
 - After each action, check the new screen to confirm it worked. If an action failed, try another way; after 2 failures on the same thing, stop with none and explain.
 - Set done=true together with the final action when that action completes the goal (e.g. set_alarm), or with none when the goal is already complete.
@@ -426,7 +431,9 @@ function stepsText(steps) {
 }
 
 /** Same action with the same params as a step that already succeeded (e.g. opening YouTube again). */
-export function repeatsSuccess(steps, action, params) {
+export function repeatsSuccess(steps, action, params, opts = {}) {
+  // For play goals, repeating the YouTube search is not "done": the phone verifies playback itself.
+  if (opts.playback && ["youtube", "web_search", "launch_app", "media"].includes(action)) return false;
   if (!Array.isArray(steps) || action === "none" || ["click", "click_text", "scroll", "type_text", "wait", "global_action", "long_press", "tap_point", "volume"].includes(action)) return false;
   const key = JSON.stringify(params || {});
   return steps.some(s => s && s.ok && s.action === action && JSON.stringify(s.params || {}) === key);
@@ -436,8 +443,10 @@ export async function agentStep(b, env) {
   const steps = Array.isArray(b.steps) ? b.steps : [];
   if (steps.length >= AGENT_MAX_STEPS) return { speech_reply: b.language === "en-IN" ? "Step limit reached, stopping." : "Bahut steps ho gaye, ruk raha hoon.", action: "none", params: {}, done: true, requires_confirmation: false };
   const screen = String(b.screen || "").slice(0, 6000);
+  const playback = b.playback_required === true;
   const user = `Language: ${b.language || "hi-IN"}
 Goal: ${b.goal}
+Playback required: ${playback ? "yes (the phone verifies the video really plays)" : "no"}
 Foreground app: ${String(b.foreground_app || "unknown").slice(0, 120)}
 Steps so far:
 ${stepsText(steps)}
@@ -460,7 +469,8 @@ ${screen || "(screen not available - accessibility may be off)"}${typeof b.exper
       const d = validateAgentDecision(raw, screen, { vision });
       const notepad = typeof raw.notepad === "string" ? raw.notepad.slice(0, 800) : "";
       const thought = typeof raw.thought === "string" ? raw.thought.slice(0, 300) : "";
-      if (repeatsSuccess(steps, d.action, d.params)) return { speech_reply: "", action: "none", params: {}, done: true, requires_confirmation: false, notepad, thought, provider: a.provider };
+      if (playback && ["youtube", "web_search"].includes(d.action)) d.done = false;
+      if (repeatsSuccess(steps, d.action, d.params, { playback })) return { speech_reply: "", action: "none", params: {}, done: true, requires_confirmation: false, notepad, thought, provider: a.provider };
       return { ...d, notepad, thought, provider: a.provider };
     } catch (e) { lastErr = e; }
   }
@@ -474,7 +484,7 @@ export default {
   async fetch(req, env) {
     const u = new URL(req.url);
     const ip = req.headers.get("CF-Connecting-IP") || "unknown";
-    if (u.pathname === "/health" && req.method === "GET") return out({ status: "ok", version: 6, agent_model: env.GEMINI_AGENT_MODEL || "gemini-2.5-flash", providers: { groq_configured: !!env.GROQ_API_KEY, gemini_configured: !!env.GEMINI_API_KEY }, vision_available: !!env.GEMINI_API_KEY, fallback_order: ["groq", "gemini"], pairing_enabled: !!(env.JARVIS_PAIRING_CODE && env.JARVIS_SIGNING_KEY) });
+    if (u.pathname === "/health" && req.method === "GET") return out({ status: "ok", version: 7, agent_model: env.GEMINI_AGENT_MODEL || "gemini-2.5-flash", providers: { groq_configured: !!env.GROQ_API_KEY, gemini_configured: !!env.GEMINI_API_KEY }, vision_available: !!env.GEMINI_API_KEY, fallback_order: ["groq", "gemini"], pairing_enabled: !!(env.JARVIS_PAIRING_CODE && env.JARVIS_SIGNING_KEY) });
     if (!ROUTES.includes(u.pathname)) return out({ detail: "Not found" }, 404);
     if (req.method !== "POST") return out({ detail: "Method not allowed" }, 405);
 
@@ -497,7 +507,7 @@ export default {
     let b; try { b = await req.json(); } catch { return out({ detail: "Invalid JSON" }, 400); }
 
     if (u.pathname === "/v1/agent/step") {
-      if (!b || typeof b !== "object" || typeof b.goal !== "string" || !b.goal.trim() || b.goal.length > 1500 || !LANGS.includes(b.language || "hi-IN") || (b.steps !== undefined && !Array.isArray(b.steps)) || (b.screen !== undefined && typeof b.screen !== "string") || (b.screenshot !== undefined && !validScreenshot(b.screenshot)) || (b.experience !== undefined && (typeof b.experience !== "string" || b.experience.length > 1500)) || (b.accessibility_on !== undefined && typeof b.accessibility_on !== "boolean") || (b.notepad !== undefined && (typeof b.notepad !== "string" || b.notepad.length > 1500))) return out({ detail: "Invalid request" }, 422);
+      if (!b || typeof b !== "object" || typeof b.goal !== "string" || !b.goal.trim() || b.goal.length > 1500 || !LANGS.includes(b.language || "hi-IN") || (b.steps !== undefined && !Array.isArray(b.steps)) || (b.screen !== undefined && typeof b.screen !== "string") || (b.screenshot !== undefined && !validScreenshot(b.screenshot)) || (b.experience !== undefined && (typeof b.experience !== "string" || b.experience.length > 1500)) || (b.accessibility_on !== undefined && typeof b.accessibility_on !== "boolean") || (b.notepad !== undefined && (typeof b.notepad !== "string" || b.notepad.length > 1500)) || (b.playback_required !== undefined && typeof b.playback_required !== "boolean")) return out({ detail: "Invalid request" }, 422);
       try { return out(await agentStep(b, env)); }
       catch (e) {
         if (e && e.busy) return out({ detail: "AI models are busy (free limit). Retry shortly." }, 503, { "Retry-After": "20" });

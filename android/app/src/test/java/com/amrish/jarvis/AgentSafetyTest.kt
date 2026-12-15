@@ -47,6 +47,9 @@ class AgentSafetyTest {
         assertTrue(LoopGuard.isAccessibilityTrap("TalkBack"))
         assertTrue(LoopGuard.isAccessibilityTrap("Use Select to Speak"))
         assertFalse(LoopGuard.isAccessibilityTrap("Wi-Fi"))
+        // The YouTube search itself is one-shot, but repeating it must never count as "played".
+        val search = Step("youtube", "{\"query\":\"kesariya\"}", true)
+        assertTrue(LoopGuard.repeatsSuccess(listOf(search), "youtube", search.params))
     }
 
     @Test fun experienceHints() {

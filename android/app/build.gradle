@@ -15,7 +15,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode (2 + (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())
-        versionName "1.5.${System.getenv("GITHUB_RUN_NUMBER") ?: "1"}"
+        versionName "1.6.${System.getenv("GITHUB_RUN_NUMBER") ?: "1"}"
 
         buildConfigField "String", "API_BASE_URL", "\"${apiBaseUrl}\""
         buildConfigField "String", "API_TOKEN", "\"${apiToken}\""
